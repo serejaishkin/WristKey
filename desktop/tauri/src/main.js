@@ -458,5 +458,5 @@ document.addEventListener('DOMContentLoaded', function() {
     bootstrapLan();
     document.getElementById('msaDetectBtn')?.addEventListener('click', detectLanAddress);
     document.getElementById('cpFixBtn')?.addEventListener('click', fixSigninTiles);
-    refreshStatus(); refreshDevices(); loadConfig(); loadMsaConfig(); refreshMsaServerStatus(); loadLogDir(); refreshServiceStatus(); setInterval(refreshStatus, 3000); refreshSession(); setInterval(refreshSession, 2000); setInterval(measureRssi, 2000); setInterval(refreshServiceStatus, 10000);
+    refreshStatus(); refreshDevices(); loadConfig(); loadMsaConfig(); refreshMsaServerStatus(); loadLogDir(); refreshServiceStatus(); setInterval(refreshStatus, 3000); refreshSession(); setInterval(refreshSession, 2000); setInterval(measureRssi, 5000); setInterval(refreshServiceStatus, 10000);
 });

@@ -22,7 +22,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
  "$pl='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PasswordLess\Device'; if(Test-Path $pl){ $v=(Get-ItemProperty $pl).DevicePasswordLessBuildVersion; A ('Hello-only sign-in (DevicePasswordLessBuildVersion): ' + $v + '   <- 2 hides password-style tiles; set 0 to turn off') } else { A 'Hello-only sign-in key: absent (off)' }" ^
  "$ex='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; $e=(Get-ItemProperty $ex -ErrorAction SilentlyContinue).ExcludeCredentialProviders; A ('ExcludeCredentialProviders policy: ' + $(if($e){$e}else{'(none)'}));" ^
  "A ('Service: ' + ((Get-Service WristKey -ErrorAction SilentlyContinue) | ForEach-Object { $_.Status }));" ^
- "A 'Pipe \\.\pipe\wristkey exists: ' + (Test-Path '\\.\pipe\wristkey');" ^
+ "A ('Pipe wristkey exists: ' + ([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\wristkey'));" ^
+ "$k=Get-ItemProperty 'HKLM:\SOFTWARE\WristKey' -ErrorAction SilentlyContinue; A ('Registry ExePath: ' + $k.ExePath); A ('Registry DataDir: ' + $k.DataDir);" ^
+ "foreach($d in @($k.DataDir, (Join-Path $env:APPDATA 'WristKey\data'), (Join-Path $env:APPDATA 'WristKey'))){ if($d){ foreach($n in 'wristkey-service.log','session_state.json','session_audit.jsonl'){ $f=Join-Path $d $n; if(Test-Path $f){ A ('--- ' + $f + ' (last 25 lines) ---'); Get-Content $f -Tail 25 | ForEach-Object { A $_ } } } } }" ^
  "A '--- LogonUI / provider crashes (Application log) ---';" ^
  "Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 40 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'LogonUI|WristKey' } | Select-Object -First 5 | ForEach-Object { A ($_.TimeCreated.ToString() + ' ' + ($_.Message -split \"`n\")[0..3] -join ' ') };" ^
  "$r | Out-File -Encoding utf8 '%OUT%'"
