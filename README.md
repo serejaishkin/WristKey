@@ -239,3 +239,8 @@ dotnet build -c Release
 ## Лицензия
 
 MIT © 2026 serejaishkin
+
+## License
+
+WristKey is licensed under the **GNU GPL v3.0 or later** (see `LICENSE`). It incorporates work derived from
+Portal-Windows / Portal-Android (GPL-3.0) -- see `NOTICE-PORTAL.md`.
