@@ -7,6 +7,7 @@ members = [
     "crates/platform-linux",
     "crates/daemon",
     "crates/wristkeyctl",
+    "crates/net",
     "tauri/src-tauri",
 ]
 default-members = ["tauri/src-tauri"]

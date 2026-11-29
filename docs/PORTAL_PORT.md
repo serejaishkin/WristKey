@@ -17,7 +17,7 @@ we keep our signed challenge on every link.**
 ## Steps
 1. [x] License switch, NOTICE, `core/src/transport.rs` (framing + message set + tests).
 2. [ ] Daemon: `Transport` trait, link multiplexer feeding the hub (`Link::{Ble,Rfcomm,Wifi}`), per-link audit.
-3. [ ] Wi-Fi server (rustls + tokio-tungstenite + mdns-sd), cert generation + pinning, rate limits (Portal: 20 req/10 s per IP, 5 auth failures -> 60 s ban).
+3. [~] Wi-Fi: `wristkey-net` crate DONE (self-signed certs, fingerprint pinning both ways, framed mTLS link, rate limiter; 4 tests pass on Linux). TODO: mDNS announce, pairing handshake that exchanges fingerprints, wiring into the daemon hub.
 4. [ ] RFCOMM server (windows crate, Windows-only), persistent connection per device, request-id correlation, stale-response guard.
 5. [ ] Watch app: RFCOMM client, WebSocket client, transport selector, reconnect with backoff.
 6. [ ] Settings UI: choose transport(s) per device, show active link in the dashboard and on the tile.
