@@ -1,5 +1,6 @@
 // *** REFERENCE IMPLEMENTATION -- see AI_HANDOFF.md ("ЭТАЛОН"). Do not rewrite;
-// minimal diffs only, and only when the owner asks. Restore: git checkout 32ca1d2 -- windows-credential-provider/ ***
+// minimal diffs only, and only when the owner asks. Restore: git checkout 32ca1d2 (old tile) or 229120e (before tile v3) -- windows-credential-provider/ ***
+// Tile v3 (owner-requested, ideas from Portal-Windows): user tile + status/animated bar + password fallback + Retry button + details; log in %ProgramData%\WristKey\cp.log
 // WristKey Credential Provider (V2): one tile per sign-in user, unlocks by
 // asking the WristKey service (\\.\pipe\wristkey) for a watch-confirmed password.
 #include "Provider.h"
@@ -11,6 +12,7 @@
 #include <wchar.h>
 
 #include <cctype>
+#include <cstdarg>
 #include <cstdio>
 #include <functional>
 #include <new>
@@ -25,6 +27,9 @@
 #pragma comment(lib, "uuid.lib")
 #endif
 
+#ifndef CPFG_STYLE_LINK_AS_BUTTON
+#define CPFG_STYLE_LINK_AS_BUTTON GUID{0x088fa508, 0x94a6, 0x4430, {0xa4, 0xcb, 0x6f, 0xc6, 0xe3, 0xc0, 0xb9, 0xe2}}
+#endif
 #ifndef CPFG_CREDENTIAL_PROVIDER_LOGO
 #define CPFG_CREDENTIAL_PROVIDER_LOGO GUID{0x2d837775, 0xf6cd, 0x464e, {0xa7, 0x45, 0x48, 0x2f, 0xd0, 0xb4, 0x74, 0x93}}
 #endif
@@ -37,7 +42,7 @@ static const PROPERTYKEY PKEY_Identity_QualifiedUserName =
 static const wchar_t kPipeName[] = L"\\\\.\\pipe\\wristkey";
 static const DWORD kUnlockWaitMs = 25000;     // watch confirmation budget
 static const DWORD kAutoLogonCooldownMs = 30000;
-static const DWORD kPollIntervalMs = 1500;
+static const DWORD kPollIntervalMs = 1000;
 
 static HRESULT CopyString(PCWSTR src, PWSTR* dst) {
     if (!dst) return E_POINTER;
@@ -292,12 +297,6 @@ static bool QueryWatchPresentFromDaemon() {
 // and the provider falls back to the legacy blocking "unlock".
 // -----------------------------------------------------------------------------
 
-struct SessionInfo {
-    bool supported = false;
-    std::string state;      // unlocked|locked|preauth|preauth_tap|grant_ready|failed|disabled
-    std::string grantId;
-    DWORD remainingSecs = 0;
-};
 
 static DWORD ExtractJsonNumber(const std::string& text, const char* key) {
     const std::string needle = std::string("\"") + key + "\":";
@@ -317,18 +316,65 @@ static SessionInfo SessionCall(const char* request, DWORD connectMs = 300, DWORD
     info.supported = true;
     ExtractJsonStringValue(response, "grant_id", info.grantId);
     info.remainingSecs = ExtractJsonNumber(response, "remaining_secs");
+    info.failures = ExtractJsonNumber(response, "failures");
+    ExtractJsonStringValue(response, "mode", info.mode);
     return info;
 }
 
 static SessionInfo QuerySession() { return SessionCall("{\"action\":\"session_state\"}\n"); }
 
+// ---- diagnostics: C:\ProgramData\WristKey\cp.log (LogonUI runs as SYSTEM) -------------
+static void CpLog(const char* fmt, ...) {
+    wchar_t dir[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) wcscpy_s(dir, L"C:\\ProgramData");
+    std::wstring folder = std::wstring(dir) + L"\\WristKey";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const std::wstring path = folder + L"\\cp.log";
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) && fad.nFileSizeLow > 512 * 1024) DeleteFileW(path.c_str());
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    char body[700];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(body, sizeof(body), fmt, ap);
+    va_end(ap);
+    SYSTEMTIME st; GetLocalTime(&st);
+    char line[800];
+    const int len = snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d:%02d.%03d [pid %lu tid %lu] %s\r\n",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+        GetCurrentProcessId(), GetCurrentThreadId(), body);
+    DWORD written = 0;
+    if (len > 0) WriteFile(f, line, static_cast<DWORD>(len), &written, nullptr);
+    CloseHandle(f);
+}
+
+static bool IsRussianUi() { return PRIMARYLANGID(GetSystemDefaultUILanguage()) == LANG_RUSSIAN; }
+static const wchar_t* Tr(const wchar_t* en, const wchar_t* ru) { return IsRussianUi() ? ru : en; }
+
+// "[░░░█░░░ (∞) 0:16 (∞) ░░░█░░░]" -- ping-pong block, mirrored, with an elapsed timer.
+static std::wstring BuildBar(DWORD elapsedSecs) {
+    const int n = 7;
+    const wchar_t fill = L'\u2588', empty = L'\u2591', nb = L'\u00A0';
+    const int period = 2 * (n - 1);
+    int p = static_cast<int>(elapsedSecs % period);
+    if (p >= n) p = period - p;
+    std::wstring left(n, empty);
+    left[p] = fill;
+    const std::wstring right(left.rbegin(), left.rend());
+    std::wstring t = std::to_wstring(elapsedSecs / 60) + L":" + (elapsedSecs % 60 < 10 ? L"0" : L"") + std::to_wstring(elapsedSecs % 60);
+    const std::wstring inf = L"(\u221E)";
+    return L"[" + left + nb + inf + nb + t + nb + inf + nb + right + L"]";
+}
+
 static std::wstring SessionStatusText(const SessionInfo& si) {
-    if (si.state == "preauth_tap") return L"Confirm on your watch";
-    if (si.state == "preauth") return L"Checking your watch\u2026";
-    if (si.state == "grant_ready") return L"Unlocking\u2026";
-    if (si.state == "failed") return L"WristKey paused \u2014 try again in " + std::to_wstring(si.remainingSecs) + L"s";
-    if (si.state == "disabled") return L"WristKey auto-unlock is off \u2014 sign in with your password";
-    return L"Looking for your watch\u2026";
+    if (!si.supported) return Tr(L"WristKey service is not responding", L"Служба WristKey не отвечает");
+    if (si.state == "preauth_tap") return Tr(L"Confirm on your watch", L"Подтвердите на часах");
+    if (si.state == "preauth") return Tr(L"Checking your watch\u2026", L"Проверяю часы\u2026");
+    if (si.state == "grant_ready") return Tr(L"Unlocking\u2026", L"Разблокирую\u2026");
+    if (si.state == "failed") return std::wstring(Tr(L"Paused \u2014 retry in ", L"Пауза \u2014 повтор через ")) + std::to_wstring(si.remainingSecs) + Tr(L" s", L" с");
+    if (si.state == "disabled") return Tr(L"Auto-unlock is off \u2014 enter your password", L"Автовход выключен \u2014 введите пароль");
+    return Tr(L"Searching for your watch\u2026", L"Ищу часы\u2026");
 }
 
 // Returns false with `supported=false` if the daemon has no session API (caller
@@ -467,13 +513,27 @@ static HRESULT PackUnlockCredential(const std::wstring& qualifiedUsername, const
 // WristKeyProvider
 // -----------------------------------------------------------------------------
 
-WristKeyProvider::WristKeyProvider() = default;
+WristKeyProvider::WristKeyProvider() { InitializeCriticalSection(&_sessCs); }
+
+void WristKeyProvider::PublishSession(const SessionInfo& info) {
+    EnterCriticalSection(&_sessCs);
+    _session = info;
+    LeaveCriticalSection(&_sessCs);
+}
+
+SessionInfo WristKeyProvider::GetSession() {
+    EnterCriticalSection(&_sessCs);
+    SessionInfo copy = _session;
+    LeaveCriticalSection(&_sessCs);
+    return copy;
+}
 
 WristKeyProvider::~WristKeyProvider() {
     StopPresenceWatcher();
     ReleaseCredentials();
     if (_userArray) { _userArray->Release(); _userArray = nullptr; }
     if (_events) { _events->Release(); _events = nullptr; }
+    DeleteCriticalSection(&_sessCs);
 }
 
 HRESULT STDMETHODCALLTYPE WristKeyProvider::QueryInterface(REFIID riid, void** ppv) {
@@ -498,7 +558,8 @@ ULONG STDMETHODCALLTYPE WristKeyProvider::Release() {
     return n;
 }
 
-HRESULT STDMETHODCALLTYPE WristKeyProvider::SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWORD) {
+HRESULT STDMETHODCALLTYPE WristKeyProvider::SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWORD flags) {
+    CpLog("SetUsageScenario(%d, flags=0x%lx)", static_cast<int>(cpus), flags);
     switch (cpus) {
     case CPUS_LOGON:
     case CPUS_UNLOCK_WORKSTATION:
@@ -549,6 +610,7 @@ DWORD WINAPI WristKeyProvider::PresenceThreadProc(LPVOID param) {
         } else {
             si = QuerySession();
         }
+        self->PublishSession(si);
         if (si.supported) {
             const bool grant = si.state == "grant_ready";
             edge = grant && !wasGrant;
@@ -623,10 +685,14 @@ HRESULT STDMETHODCALLTYPE WristKeyProvider::GetFieldDescriptorAt(DWORD index, CR
     GUID guid = GUID_NULL;
     PCWSTR label;
     switch (index) {
-    case WristKeyFields::TileImage: type = CPFT_TILE_IMAGE;    guid = CPFG_CREDENTIAL_PROVIDER_LOGO; label = L"WristKey"; break;
-    case WristKeyFields::Tile:      type = CPFT_LARGE_TEXT;    label = L"WristKey"; break;
-    case WristKeyFields::Status:    type = CPFT_SMALL_TEXT;    label = L"Status"; break;
-    case WristKeyFields::Submit:    type = CPFT_SUBMIT_BUTTON; label = L"Unlock"; break;
+    case WristKeyFields::TileImage:   type = CPFT_TILE_IMAGE;    guid = CPFG_CREDENTIAL_PROVIDER_LOGO; label = L"WristKey"; break;
+    case WristKeyFields::Status:      type = CPFT_SMALL_TEXT;    label = L"Status"; break;
+    case WristKeyFields::Details:     type = CPFT_SMALL_TEXT;    label = L"Details"; break;
+    case WristKeyFields::Password:    type = CPFT_PASSWORD_TEXT; label = Tr(L"Password", L"Пароль"); break;
+    case WristKeyFields::Submit:      type = CPFT_SUBMIT_BUTTON; label = L"Unlock"; break;
+    case WristKeyFields::Action:      type = CPFT_COMMAND_LINK;  guid = CPFG_STYLE_LINK_AS_BUTTON; label = L"Retry"; break;
+    case WristKeyFields::ShowDetails: type = CPFT_COMMAND_LINK;  label = L"Show details"; break;
+    case WristKeyFields::HideDetails: type = CPFT_COMMAND_LINK;  label = L"Hide details"; break;
     default: return E_INVALIDARG;
     }
 
@@ -649,6 +715,7 @@ HRESULT STDMETHODCALLTYPE WristKeyProvider::SetUserArray(ICredentialProviderUser
     _userArray = users;
     if (_userArray) _userArray->AddRef();
     _recreateCredentials = true;
+    CpLog("SetUserArray(%p)", static_cast<void*>(users));
     return S_OK;
 }
 
@@ -685,7 +752,7 @@ HRESULT WristKeyProvider::CreateCredentials() {
     }
 
     ICredentialProviderUser* user = nullptr;
-    if (FAILED(_userArray->GetAt(selected, &user)) || !user) return S_OK;
+    if (FAILED(_userArray->GetAt(selected, &user)) || !user) { CpLog("CreateCredentials: GetAt(%lu) failed", selected); return S_OK; }
 
     PWSTR name = nullptr;
     PWSTR sid = nullptr;
@@ -695,7 +762,10 @@ HRESULT WristKeyProvider::CreateCredentials() {
         if (credential) {
             _credentials.push_back(credential);
             _haveCredentials = true;
+            CpLog("CreateCredentials: tile for %ls", name);
         }
+    } else {
+        CpLog("CreateCredentials: could not read user name/SID");
     }
     CoTaskMemFree(name);
     CoTaskMemFree(sid);
@@ -715,6 +785,7 @@ HRESULT STDMETHODCALLTYPE WristKeyProvider::GetCredentialCount(DWORD* count, DWO
         if (FAILED(hr)) return hr;
     }
     *count = static_cast<DWORD>(_credentials.size());
+    CpLog("GetCredentialCount -> %lu (scenario %d)", *count, static_cast<int>(_scenario));
 
     if (!_credentials.empty()) {
         const DWORD now = GetTickCount();
@@ -756,6 +827,8 @@ WristKeyProviderCredential::WristKeyProviderCredential(WristKeyProvider* provide
 }
 
 WristKeyProviderCredential::~WristKeyProviderCredential() {
+    StopTimer();
+    if (!_typed.empty()) SecureZeroMemory(&_typed[0], _typed.size() * sizeof(wchar_t));
     if (_events) { _events->Release(); _events = nullptr; }
     if (_provider) { _provider->Release(); _provider = nullptr; }
 }
@@ -786,17 +859,94 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::Advise(ICredentialProvider
     if (_events) { _events->Release(); _events = nullptr; }
     _events = e;
     if (_events) _events->AddRef();
+    if (_events) StartTimer();
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::UnAdvise() {
+    StopTimer();
     if (_events) { _events->Release(); _events = nullptr; }
     return S_OK;
+}
+
+// --- UI-thread timer (LogonUI calls Advise on its STA thread, which pumps messages) ---
+
+static const wchar_t kTimerClass[] = L"WristKeyTileTimerWnd";
+
+static LRESULT CALLBACK TimerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER) {
+        auto* self = reinterpret_cast<WristKeyProviderCredential*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self) self->Tick();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void WristKeyProviderCredential::StartTimer() {
+    if (_timerWnd) return;
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&TimerWndProc), &module);
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = TimerWndProc;
+    wc.hInstance = module;
+    wc.lpszClassName = kTimerClass;
+    RegisterClassW(&wc);  // fails harmlessly if already registered
+    _timerWnd = CreateWindowExW(0, kTimerClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, module, nullptr);
+    if (!_timerWnd) { CpLog("StartTimer: CreateWindowEx failed (%lu)", GetLastError()); return; }
+    SetWindowLongPtrW(_timerWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    _startTick = GetTickCount();
+    SetTimer(_timerWnd, 1, 500, nullptr);
+}
+
+void WristKeyProviderCredential::StopTimer() {
+    if (!_timerWnd) return;
+    KillTimer(_timerWnd, 1);
+    SetWindowLongPtrW(_timerWnd, GWLP_USERDATA, 0);
+    DestroyWindow(_timerWnd);
+    _timerWnd = nullptr;
+}
+
+std::wstring WristKeyProviderCredential::BuildStatus() {
+    const SessionInfo si = _provider ? _provider->GetSession() : SessionInfo();
+    std::wstring text = std::wstring(Tr(L"State: ", L"Состояние: ")) + SessionStatusText(si);
+    const bool waiting = si.supported && (si.state == "locked" || si.state == "unlocked" || si.state == "preauth" || si.state == "preauth_tap");
+    if (waiting) text += L"\n" + BuildBar((GetTickCount() - _startTick) / 1000);
+    return text;
+}
+
+std::wstring WristKeyProviderCredential::BuildDetails() {
+    const SessionInfo si = _provider ? _provider->GetSession() : SessionInfo();
+    std::wstring t = std::wstring(Tr(L"Service: ", L"Служба: ")) + (si.supported ? Tr(L"connected", L"подключена") : Tr(L"not responding", L"не отвечает"));
+    if (si.supported) {
+        t += std::wstring(L"\n") + Tr(L"Session: ", L"Сессия: ") + std::wstring(si.state.begin(), si.state.end());
+        if (!si.mode.empty()) t += std::wstring(L"\n") + Tr(L"Mode: ", L"Режим: ") + std::wstring(si.mode.begin(), si.mode.end());
+        t += std::wstring(L"\n") + Tr(L"Failed attempts: ", L"Неудачных попыток: ") + std::to_wstring(si.failures);
+    }
+    return t;
+}
+
+void WristKeyProviderCredential::Tick() {
+    if (!_events) return;
+    const std::wstring status = BuildStatus();
+    if (status != _lastStatus) {
+        _lastStatus = status;
+        _events->SetFieldString(static_cast<ICredentialProviderCredential*>(this), WristKeyFields::Status, status.c_str());
+    }
+    if (_details) {
+        const std::wstring details = BuildDetails();
+        if (details != _lastDetails) {
+            _lastDetails = details;
+            _events->SetFieldString(static_cast<ICredentialProviderCredential*>(this), WristKeyFields::Details, details.c_str());
+        }
+    }
 }
 
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::SetSelected(BOOL* autoLogon) {
     if (!autoLogon) return E_POINTER;
     *autoLogon = FALSE;  // auto-logon is decided in GetCredentialCount
+    _startTick = GetTickCount();
+    CpLog("SetSelected");
     return S_OK;
 }
 
@@ -805,19 +955,28 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::SetDeselected() { return S
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetFieldState(
     DWORD id, CREDENTIAL_PROVIDER_FIELD_STATE* state, CREDENTIAL_PROVIDER_FIELD_INTERACTIVE_STATE* interactive) {
     if (!state || !interactive) return E_POINTER;
+    *interactive = CPFIS_NONE;
     switch (id) {
     case WristKeyFields::TileImage:
-    case WristKeyFields::Tile:
-        *state = CPFS_DISPLAY_IN_BOTH;
-        *interactive = CPFIS_NONE;
-        return S_OK;
     case WristKeyFields::Status:
-        *state = CPFS_DISPLAY_IN_SELECTED_TILE;
-        *interactive = CPFIS_NONE;
+        *state = CPFS_DISPLAY_IN_BOTH;
         return S_OK;
-    case WristKeyFields::Submit:
+    case WristKeyFields::Details:
+        *state = _details ? CPFS_DISPLAY_IN_SELECTED_TILE : CPFS_HIDDEN;
+        return S_OK;
+    case WristKeyFields::Password:
         *state = CPFS_DISPLAY_IN_SELECTED_TILE;
         *interactive = CPFIS_FOCUSED;
+        return S_OK;
+    case WristKeyFields::Submit:
+    case WristKeyFields::Action:
+        *state = CPFS_DISPLAY_IN_SELECTED_TILE;
+        return S_OK;
+    case WristKeyFields::ShowDetails:
+        *state = _details ? CPFS_HIDDEN : CPFS_DISPLAY_IN_SELECTED_TILE;
+        return S_OK;
+    case WristKeyFields::HideDetails:
+        *state = _details ? CPFS_DISPLAY_IN_SELECTED_TILE : CPFS_HIDDEN;
         return S_OK;
     default:
         return E_INVALIDARG;
@@ -827,13 +986,15 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetFieldState(
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetStringValue(DWORD id, PWSTR* value) {
     if (!value) return E_POINTER;
     *value = nullptr;
-    if (id == WristKeyFields::Tile) {
-        const size_t slash = _username.find(L'\\');
-        const std::wstring shortName = slash == std::wstring::npos ? _username : _username.substr(slash + 1);
-        return CopyString((L"WristKey — " + shortName).c_str(), value);
+    switch (id) {
+    case WristKeyFields::Status: _lastStatus = BuildStatus(); return CopyString(_lastStatus.c_str(), value);
+    case WristKeyFields::Details: _lastDetails = BuildDetails(); return CopyString(_lastDetails.c_str(), value);
+    case WristKeyFields::Password: return CopyString(L"", value);
+    case WristKeyFields::Action: return CopyString(Tr(L"Retry", L"Повторить"), value);
+    case WristKeyFields::ShowDetails: return CopyString(Tr(L"Show details", L"Показать подробности"), value);
+    case WristKeyFields::HideDetails: return CopyString(Tr(L"Hide details", L"Скрыть подробности"), value);
+    default: return E_INVALIDARG;
     }
-    if (id == WristKeyFields::Status) return CopyString(L"Confirm on your watch", value);
-    return E_INVALIDARG;
 }
 
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetBitmapValue(DWORD id, HBITMAP* bitmap) {
@@ -841,7 +1002,8 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetBitmapValue(DWORD id, H
     *bitmap = nullptr;
     if (id != WristKeyFields::TileImage) return E_INVALIDARG;
 
-    // Draw a simple 128x128 key-coloured tile (no resources to ship).
+    // 128x128 avatar-style tile: dark blue field, light head-and-shoulders silhouette
+    // (no resources to ship; LogonUI may replace it with the account picture).
     HDC screen = GetDC(nullptr);
     HDC mem = CreateCompatibleDC(screen);
     HBITMAP bmp = CreateCompatibleBitmap(screen, 128, 128);
@@ -852,18 +1014,20 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetBitmapValue(DWORD id, H
         return E_FAIL;
     }
     HGDIOBJ old = SelectObject(mem, bmp);
-    HBRUSH bg = CreateSolidBrush(RGB(0x1E, 0x6F, 0xEB));
+    HBRUSH bg = CreateSolidBrush(RGB(0x1B, 0x3F, 0xA8));
     RECT rc{0, 0, 128, 128};
     FillRect(mem, &rc, bg);
     DeleteObject(bg);
-    SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, RGB(255, 255, 255));
-    HFONT font = CreateFontW(72, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(mem, font);
-    DrawTextW(mem, L"WK", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(mem, oldFont);
-    DeleteObject(font);
+    HBRUSH fg = CreateSolidBrush(RGB(0xE8, 0xEC, 0xFA));
+    HPEN pen = CreatePen(PS_NULL, 0, 0);
+    HGDIOBJ oldBrush = SelectObject(mem, fg);
+    HGDIOBJ oldPen = SelectObject(mem, pen);
+    Ellipse(mem, 46, 24, 82, 60);        // head
+    RoundRect(mem, 30, 66, 98, 104, 36, 36);  // shoulders
+    SelectObject(mem, oldBrush);
+    SelectObject(mem, oldPen);
+    DeleteObject(fg);
+    DeleteObject(pen);
     SelectObject(mem, old);
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
@@ -879,7 +1043,7 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetCheckboxValue(DWORD, BO
 
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetSubmitButtonValue(DWORD id, DWORD* adjacent) {
     if (!adjacent || id != WristKeyFields::Submit) return E_INVALIDARG;
-    *adjacent = WristKeyFields::Status;
+    *adjacent = WristKeyFields::Password;
     return S_OK;
 }
 
@@ -894,10 +1058,39 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetComboBoxValueAt(DWORD, 
     return E_NOTIMPL;
 }
 
-HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::SetStringValue(DWORD, PCWSTR) { return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::SetStringValue(DWORD id, PCWSTR value) {
+    if (id != WristKeyFields::Password) return E_INVALIDARG;
+    if (!_typed.empty()) SecureZeroMemory(&_typed[0], _typed.size() * sizeof(wchar_t));
+    _typed = value ? value : L"";
+    return S_OK;
+}
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::SetCheckboxValue(DWORD, BOOL) { return E_NOTIMPL; }
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::SetComboBoxSelectedValue(DWORD, DWORD) { return E_NOTIMPL; }
-HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::CommandLinkClicked(DWORD) { return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::CommandLinkClicked(DWORD id) {
+    auto* self = static_cast<ICredentialProviderCredential*>(this);
+    switch (id) {
+    case WristKeyFields::Action:
+        CpLog("Retry clicked");
+        SessionCall("{\"action\":\"reset_session\"}\n");
+        SessionCall("{\"action\":\"manual_unlock\"}\n");
+        _startTick = GetTickCount();
+        Tick();
+        return S_OK;
+    case WristKeyFields::ShowDetails:
+    case WristKeyFields::HideDetails:
+        _details = (id == WristKeyFields::ShowDetails);
+        if (_events) {
+            _lastDetails = BuildDetails();
+            _events->SetFieldString(self, WristKeyFields::Details, _lastDetails.c_str());
+            _events->SetFieldState(self, WristKeyFields::Details, _details ? CPFS_DISPLAY_IN_SELECTED_TILE : CPFS_HIDDEN);
+            _events->SetFieldState(self, WristKeyFields::ShowDetails, _details ? CPFS_HIDDEN : CPFS_DISPLAY_IN_SELECTED_TILE);
+            _events->SetFieldState(self, WristKeyFields::HideDetails, _details ? CPFS_DISPLAY_IN_SELECTED_TILE : CPFS_HIDDEN);
+        }
+        return S_OK;
+    default:
+        return E_INVALIDARG;
+    }
+}
 
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetSerialization(
     CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE* response, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* serialization,
@@ -908,6 +1101,34 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetSerialization(
     *response = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
     *status = nullptr;
     *icon = CPSI_NONE;
+
+    CpLog("GetSerialization (typed=%s)", _typed.empty() ? "no" : "yes");
+    if (!_typed.empty()) {
+        // Manual fallback: the user typed the password.
+        std::wstring typed = _typed;
+        SecureZeroMemory(&_typed[0], _typed.size() * sizeof(wchar_t));
+        _typed.clear();
+        const HRESULT hrTyped = PackUnlockCredential(_username, typed, _scenario, serialization);
+        SecureZeroMemory(&typed[0], typed.size() * sizeof(wchar_t));
+        if (_events) _events->SetFieldString(static_cast<ICredentialProviderCredential*>(this), WristKeyFields::Password, L"");
+        if (SUCCEEDED(hrTyped)) {
+            *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
+            return S_OK;
+        }
+        CopyString(L"WristKey: could not build the credential.", status);
+        *icon = CPSI_ERROR;
+        return S_OK;
+    }
+
+    {
+        // Enter on an empty box: never freeze the UI waiting for the watch.
+        const SessionInfo live = QuerySession();
+        if (live.supported && live.state != "grant_ready") {
+            if (live.state == "locked" || live.state == "unlocked") SessionCall("{\"action\":\"manual_unlock\"}\n");
+            CopyString(SessionStatusText(live).c_str(), status);
+            return S_OK;  // CPGSR_NO_CREDENTIAL_NOT_FINISHED
+        }
+    }
 
     std::wstring password, error;
     bool supported = true;
@@ -937,6 +1158,7 @@ HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::GetSerialization(
 
 HRESULT STDMETHODCALLTYPE WristKeyProviderCredential::ReportResult(
     NTSTATUS ntsStatus, NTSTATUS ntsSubstatus, PWSTR* status, CREDENTIAL_PROVIDER_STATUS_ICON* icon) {
+    CpLog("ReportResult status=0x%08lx sub=0x%08lx", static_cast<unsigned long>(ntsStatus), static_cast<unsigned long>(ntsSubstatus));
     if (status) *status = nullptr;
     if (icon) *icon = CPSI_NONE;
     if (ntsStatus == 0 && ntsSubstatus == 0) return S_OK;

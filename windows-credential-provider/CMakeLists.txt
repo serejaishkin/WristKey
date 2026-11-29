@@ -20,6 +20,7 @@ target_compile_definitions(WristKeyCredentialProvider PRIVATE
 )
 
 if(MSVC)
+    target_compile_options(WristKeyCredentialProvider PRIVATE /utf-8)
     set_property(TARGET WristKeyCredentialProvider PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()

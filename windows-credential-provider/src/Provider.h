@@ -7,6 +7,17 @@
 
 class WristKeyProviderCredential;
 
+// Snapshot of the service's unlock-session state (published by the presence
+// thread, read by the tile's UI-thread timer).
+struct SessionInfo {
+    bool supported = false;
+    std::string state;      // unlocked|locked|preauth|preauth_tap|grant_ready|failed|disabled
+    std::string grantId;
+    std::string mode;       // silent|confirm|manual
+    DWORD remainingSecs = 0;
+    DWORD failures = 0;
+};
+
 class WristKeyProvider final : public ICredentialProvider, public ICredentialProviderSetUserArray {
 public:
     WristKeyProvider();
@@ -29,6 +40,8 @@ public:
     STDMETHOD(SetUserArray)(ICredentialProviderUserArray* users);
 
     void RefreshStatus();
+    void PublishSession(const SessionInfo& info);
+    SessionInfo GetSession();
 
 private:
     static DWORD WINAPI PresenceThreadProc(LPVOID param);
@@ -48,15 +61,21 @@ private:
     volatile bool _haveCredentials = false;
     HANDLE _thread = nullptr;
     HANDLE _stopEvent = nullptr;
+    CRITICAL_SECTION _sessCs;
+    SessionInfo _session;
 };
 
 namespace WristKeyFields {
     enum : DWORD {
-        TileImage = 0,
-        Tile = 1,
-        Status = 2,
-        Submit = 3,
-        Count = 4
+        TileImage = 0,    // avatar-style image
+        Status = 1,       // headline + animated bar (small text)
+        Details = 2,      // service details (small text, hidden until "Show details")
+        Password = 3,     // manual fallback
+        Submit = 4,       // arrow inside the password box
+        Action = 5,       // rounded push button: Retry
+        ShowDetails = 6,  // link
+        HideDetails = 7,  // link
+        Count = 8
     };
 }
 
@@ -96,11 +115,24 @@ public:
                             CREDENTIAL_PROVIDER_STATUS_ICON* pcpsiOptionalStatusIcon);
     STDMETHOD(GetUserSid)(PWSTR* ppszSid);
 
+    void Tick();   // UI-thread timer: refresh status text / bar
+
 private:
+    std::wstring BuildStatus();
+    std::wstring BuildDetails();
+    void StartTimer();
+    void StopTimer();
+
     LONG _ref = 1;
     WristKeyProvider* _provider = nullptr;
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _scenario = CPUS_INVALID;
     ICredentialProviderCredentialEvents* _events = nullptr;
     std::wstring _username;
     std::wstring _sid;
+    std::wstring _typed;            // manual password (wiped after use)
+    bool _details = false;
+    HWND _timerWnd = nullptr;
+    DWORD _startTick = 0;
+    std::wstring _lastStatus;
+    std::wstring _lastDetails;
 };
