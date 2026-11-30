@@ -28,7 +28,7 @@ pub enum Link {
 pub enum Msg {
     /// PC -> watch: sign this challenge (nonce16 + ts8 [+ flags]); `request_id` correlates.
     Challenge { request_id: String, challenge_b64: String },
-    /// Watch -> PC: ECDSA signature over the challenge, DER, base64.
+    /// Watch -> PC: base64( raw R||S signature (64 bytes) || user_present (1 byte) ).
     Response { request_id: String, signature_b64: String },
     /// PC -> watch: abandon the pending request (timeout, typing, user cancel).
     Cancel { request_id: String },

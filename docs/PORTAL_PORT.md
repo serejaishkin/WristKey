@@ -19,7 +19,7 @@ we keep our signed challenge on every link.**
 2. [~] Daemon: Wi-Fi tried first in `try_do_ble_unlock`, falls back to BLE (`WIFI` hub, `start_wifi`; Config `wifi_enabled`, `wifi_port`=47653, `wifi_peers`). UNBUILT on Windows. TODO: per-link audit, RFCOMM in the same slot.
 3. [~] Wi-Fi: `wristkey-net` crate DONE (self-signed certs, fingerprint pinning both ways, framed mTLS link, rate limiter; 4 tests pass on Linux). TODO: mDNS announce, pairing handshake that exchanges fingerprints, wiring into the daemon hub.
 4. [~] RFCOMM server: `daemon/src/rfcomm_win.rs`, behind cargo feature `rfcomm` (default off) + Config `rfcomm_enabled`; bridges WinRT streams to `LinkHub::offer`. Service UUID `b7a3f0d2-5c1e-4c8a-9f3b-77a1c2d4e6f8` (`transport::RFCOMM_SERVICE_UUID`). UNBUILT: build with `cargo build -p wristkey-daemon --features rfcomm` on Windows, expect compile fixes.
-5. [ ] Watch app: RFCOMM client, WebSocket client, transport selector, reconnect with backoff.
+5. [~] Watch app: `wear-os/.../net/LinkClient.kt` (mTLS pinned Wi-Fi + RFCOMM, framing, backoff) wired into `WristKeyBleService` (`configureLinks`, `activeLinkReply`; challenges over a link reuse the on-wrist/motion/tap gating). Configured via intent `com.wristkey.CONFIGURE_LINKS` (extras `wifi_host`, `wifi_port`, `pc_fp`, `rfcomm_addr`); no UI yet. UNBUILT. The watch's TLS client cert is the AndroidKeyStore cert of `WristKeyECDSA`; its SHA-256 (hex of cert DER) must be added to the PC's `wifi_peers`.
 6. [ ] Settings UI: choose transport(s) per device, show active link in the dashboard and on the tile.
 7. [ ] Tile: details line shows active link (Portal's "Wi-Fi: Active / Bluetooth: Connected").
 8. [ ] Study Portal-Android (agent hit the rate limit) for the phone/watch side.

@@ -10,6 +10,7 @@ import androidx.core.app.NotificationCompat
 import com.wristkey.R
 import com.wristkey.WristKeySettings
 import com.wristkey.net.LanClient
+import com.wristkey.net.LinkClient
 import com.wristkey.security.KeyStoreManager
 import com.wristkey.sensors.MotionDetector
 import com.wristkey.sensors.OnBodyDetector
@@ -85,6 +86,40 @@ class WristKeyBleService : Service() {
     private var currentChallenge: ByteArray? = null
     // Challenge awaiting explicit user confirmation on the watch (motion gate).
     private var pendingChallenge: ByteArray? = null
+    /** Set while a challenge that arrived over Wi-Fi/RFCOMM is being answered; null => answer over BLE. */
+    @Volatile private var activeLinkReply: LinkClient.Reply? = null
+    private var wifiLink: LinkClient.Handle? = null
+    private var rfcommLink: LinkClient.Handle? = null
+    @Volatile private var linkLabel: String = ""
+    fun activeLinkLabel(): String = linkLabel
+
+    private val linkListener = object : LinkClient.Listener {
+        override fun onChallenge(challenge: ByteArray, reply: LinkClient.Reply) {
+            mainHandler.post {
+                activeLinkReply = reply
+                if (!respondToPairedChallenge(null, challenge)) { activeLinkReply = null; reply.reject("not paired") }
+            }
+        }
+        override fun onCancel() { mainHandler.post { activeLinkReply = null } }
+        override fun onState(connected: Boolean, label: String) { linkLabel = if (connected) label else ""; debug("Link $label ${if (connected) "connected" else "down"}") }
+    }
+
+    /** Save and (re)start Wi-Fi / RFCOMM links. Pass null/blank to disable a link. */
+    fun configureLinks(wifiHost: String?, wifiPort: Int, pcFingerprint: String?, rfcommAddress: String?) {
+        prefs.edit().putString("link_wifi_host", wifiHost).putInt("link_wifi_port", wifiPort)
+            .putString("link_pc_fp", pcFingerprint).putString("link_rfcomm_addr", rfcommAddress).apply()
+        startLinks()
+    }
+
+    private fun startLinks() {
+        wifiLink?.close(); rfcommLink?.close(); wifiLink = null; rfcommLink = null
+        val alias = "WristKeyECDSA"
+        val host = prefs.getString("link_wifi_host", null); val fp = prefs.getString("link_pc_fp", null)
+        if (!host.isNullOrBlank() && !fp.isNullOrBlank())
+            wifiLink = LinkClient.start(LinkClient.Target.Wifi(host, prefs.getInt("link_wifi_port", 47653), fp), alias, linkListener)
+        val bt = prefs.getString("link_rfcomm_addr", null)
+        if (!bt.isNullOrBlank()) rfcommLink = LinkClient.start(LinkClient.Target.Rfcomm(bt), alias, linkListener)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val challengeTimeoutRunnable = object : Runnable { override fun run() { onChallengeConfirmationTimeout() } }
     private var challengeTimeoutScheduled = false
@@ -137,6 +172,7 @@ class WristKeyBleService : Service() {
         val manager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         bluetoothAdapter = manager.adapter
         if (bluetoothAdapter == null) { stopSelf(); return }
+        startLinks()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WristKey::BleWakeLock")
         wakeLock?.acquire(10 * 60 * 1000L)
@@ -152,6 +188,12 @@ class WristKeyBleService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // adb shell am startservice -n com.wristkey/.ble.WristKeyBleService -a com.wristkey.CONFIGURE_LINKS \
+        //   --es wifi_host 192.168.1.10 --ei wifi_port 47653 --es pc_fp <hex> --es rfcomm_addr AA:BB:..
+        if (intent?.action == "com.wristkey.CONFIGURE_LINKS") {
+            configureLinks(intent.getStringExtra("wifi_host"), intent.getIntExtra("wifi_port", 47653),
+                intent.getStringExtra("pc_fp"), intent.getStringExtra("rfcomm_addr"))
+        }
         wakeLock?.let { if (!it.isHeld) it.acquire(10 * 60 * 1000L) }
         if (gattServer == null) startGattServer()
         if (isPaired() && advertiseCallback == null) startAdvertising()
@@ -313,7 +355,7 @@ class WristKeyBleService : Service() {
         }
         override fun onCharacteristicWriteRequest(device: BluetoothDevice?, requestId: Int, characteristic: BluetoothGattCharacteristic?, preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
             when (characteristic?.uuid) {
-                CHALLENGE_CHAR_UUID -> { currentChallenge = value; pairingDeviceAddress = device?.address ?: pairingDeviceAddress; connectedDevice = device ?: connectedDevice; responseCharacteristic?.value = ByteArray(0); when { !isPaired() && pairingMode.get() -> { _pairingRequested.set(true); showPairingActivity() } isPaired() -> { val answered = respondToPairedChallenge(device, value); debug("Challenge from paired PC: ${if (answered) "signed or confirmation UI shown" else "not answered (not paired / UI failed)"}") } else -> debug("Challenge ignored outside new pairing mode") } }
+                CHALLENGE_CHAR_UUID -> { activeLinkReply = null; currentChallenge = value; pairingDeviceAddress = device?.address ?: pairingDeviceAddress; connectedDevice = device ?: connectedDevice; responseCharacteristic?.value = ByteArray(0); when { !isPaired() && pairingMode.get() -> { _pairingRequested.set(true); showPairingActivity() } isPaired() -> { val answered = respondToPairedChallenge(device, value); debug("Challenge from paired PC: ${if (answered) "signed or confirmation UI shown" else "not answered (not paired / UI failed)"}") } else -> debug("Challenge ignored outside new pairing mode") } }
                 CONFIG_CHAR_UUID -> debug("Config write bytes=${value?.size ?: 0}")
                 UNLOCK_REQUEST_UUID -> handleUnlockRequest(value)
                 PAIRING_KEY_CHAR_UUID -> value?.let { setPairingKey(it) }
@@ -343,7 +385,7 @@ class WristKeyBleService : Service() {
      * instead of staying silent (silence left the PC on a 10 s timeout).
      */
     private fun respondToPairedChallenge(device: BluetoothDevice?, rawChallenge: ByteArray?): Boolean {
-        if (rawChallenge == null || device == null) return false
+        if (rawChallenge == null) return false
         if (!isPaired()) return false
         // Optional flags byte after the 24-byte challenge (see UNLOCK_CHALLENGE_LEN).
         val forceTap = rawChallenge.size > UNLOCK_CHALLENGE_LEN &&
@@ -354,7 +396,7 @@ class WristKeyBleService : Service() {
         val worn = onBodyDetector.isOnBody() != false
         if (!forceTap && worn && motionDetector.hasRecentMotion()) {
             val answered = answerChallenge(challenge)
-            if (answered) debug("Paired challenge signed for ${device.address} (on wrist, recent motion)")
+            if (answered) debug("Paired challenge signed for ${device?.address ?: "link"} (on wrist, recent motion)")
             return answered
         }
         debug("Paired challenge needs a tap (forceTap=$forceTap onBody=${onBodyDetector.isOnBody()})")
@@ -364,9 +406,15 @@ class WristKeyBleService : Service() {
     private fun answerChallenge(challenge: ByteArray): Boolean {
         return try {
             val signature = keyStoreManager.signChallenge(challenge)
-            responseCharacteristic?.value = signature + byteArrayOf(1)
-            val target = connectedDevice
-            gattServer?.notifyCharacteristicChanged(target, responseCharacteristic, false)
+            val viaLink = activeLinkReply
+            if (viaLink != null) {
+                activeLinkReply = null
+                viaLink.sign(signature + byteArrayOf(1))
+            } else {
+                responseCharacteristic?.value = signature + byteArrayOf(1)
+                val target = connectedDevice
+                gattServer?.notifyCharacteristicChanged(target, responseCharacteristic, false)
+            }
             _userPresent.set(true)
             true
         } catch (e: Exception) {
@@ -379,6 +427,8 @@ class WristKeyBleService : Service() {
      *  immediately instead of waiting out its response timeout. */
     private fun refuseChallenge() {
         try {
+            val viaLink = activeLinkReply
+            if (viaLink != null) { activeLinkReply = null; viaLink.reject("refused"); debug("Challenge refused (link)"); return }
             responseCharacteristic?.value = byteArrayOf(0)
             connectedDevice?.let { gattServer?.notifyCharacteristicChanged(it, responseCharacteristic, false) }
             debug("Challenge refused by user")
@@ -623,5 +673,5 @@ class WristKeyBleService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(forgetReceiver, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(forgetReceiver, filter)
     }
     private val forgetReceiver = object : BroadcastReceiver() { override fun onReceive(context: Context?, intent: Intent?) { if (intent?.action == ACTION_FORGET_DEVICE) { debug("Forget requested from settings UI"); forgetDevice() } } }
-    override fun onDestroy() { mainHandler.removeCallbacks(challengeTimeoutRunnable); mainHandler.removeCallbacks(lanChallengeTimeoutRunnable); lanPollJob?.cancel(); lanScope.cancel(); try { getSystemService(NotificationManager::class.java).cancel(CHALLENGE_NOTIFICATION_ID) } catch (_: Exception) {}; stopAdvertising(); stopGattServer(); motionDetector.stop(); onBodyDetector.stop(); try { unregisterReceiver(bluetoothStateReceiver) } catch (_: Exception) {}; try { unregisterReceiver(unlockReceiver) } catch (_: Exception) {}; try { unregisterReceiver(forgetReceiver) } catch (_: Exception) {}; wakeLock?.let { if (it.isHeld) it.release() }; super.onDestroy() }
+    override fun onDestroy() { wifiLink?.close(); rfcommLink?.close(); mainHandler.removeCallbacks(challengeTimeoutRunnable); mainHandler.removeCallbacks(lanChallengeTimeoutRunnable); lanPollJob?.cancel(); lanScope.cancel(); try { getSystemService(NotificationManager::class.java).cancel(CHALLENGE_NOTIFICATION_ID) } catch (_: Exception) {}; stopAdvertising(); stopGattServer(); motionDetector.stop(); onBodyDetector.stop(); try { unregisterReceiver(bluetoothStateReceiver) } catch (_: Exception) {}; try { unregisterReceiver(unlockReceiver) } catch (_: Exception) {}; try { unregisterReceiver(forgetReceiver) } catch (_: Exception) {}; wakeLock?.let { if (it.isHeld) it.release() }; super.onDestroy() }
 }
