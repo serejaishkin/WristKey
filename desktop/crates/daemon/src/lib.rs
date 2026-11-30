@@ -877,7 +877,14 @@ mod pipe_server {
                 h.handle(wristkey_core::unlock_session::Event::ManualUnlock);
                 snapshot_json(&h.snapshot())
             }
-            "session_state" => snapshot_json(&hub().snapshot()),
+            "session_state" => {
+                let mut v = snapshot_json(&hub().snapshot());
+                let mut link = "ble";
+                if let Some(h) = WIFI.get() { if h.connected().await { link = "wifi"; } }
+                if link == "ble" { if let Some(h) = RFCOMM.get() { if h.connected().await { link = "bluetooth"; } } }
+                v["link"] = serde_json::json!(link);
+                v
+            }
             "consume" => {
                 let id = request.get("grant_id").and_then(|v| v.as_str()).unwrap_or("");
                 let consumed = hub().consume(id);

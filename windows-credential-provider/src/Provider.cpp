@@ -318,6 +318,7 @@ static SessionInfo SessionCall(const char* request, DWORD connectMs = 300, DWORD
     info.remainingSecs = ExtractJsonNumber(response, "remaining_secs");
     info.failures = ExtractJsonNumber(response, "failures");
     ExtractJsonStringValue(response, "mode", info.mode);
+    ExtractJsonStringValue(response, "link", info.link);
     return info;
 }
 
@@ -921,6 +922,10 @@ std::wstring WristKeyProviderCredential::BuildDetails() {
     if (si.supported) {
         t += std::wstring(L"\n") + Tr(L"Session: ", L"Сессия: ") + std::wstring(si.state.begin(), si.state.end());
         if (!si.mode.empty()) t += std::wstring(L"\n") + Tr(L"Mode: ", L"Режим: ") + std::wstring(si.mode.begin(), si.mode.end());
+        if (!si.link.empty()) {
+            const wchar_t* ln = si.link == "wifi" ? L"Wi-Fi" : si.link == "bluetooth" ? Tr(L"Bluetooth", L"Bluetooth") : L"BLE";
+            t += std::wstring(L"\n") + Tr(L"Link: ", L"Канал: ") + ln;
+        }
         t += std::wstring(L"\n") + Tr(L"Failed attempts: ", L"Неудачных попыток: ") + std::to_wstring(si.failures);
     }
     return t;

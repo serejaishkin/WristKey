@@ -14,6 +14,7 @@ struct SessionInfo {
     std::string state;      // unlocked|locked|preauth|preauth_tap|grant_ready|failed|disabled
     std::string grantId;
     std::string mode;       // silent|confirm|manual
+    std::string link;       // wifi|bluetooth|ble (active transport to the watch)
     DWORD remainingSecs = 0;
     DWORD failures = 0;
 };
