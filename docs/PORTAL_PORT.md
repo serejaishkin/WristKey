@@ -32,3 +32,7 @@ after repeated LogonUI crashes.
 1. In `config.toml` set `wifi_enabled = true` and `wifi_peers = ["<watch cert sha256 hex>"]`, restart the service.
 2. The PC fingerprint is written to `<data dir>\wifi_fingerprint.txt`; the watch must pin it.
 3. `wristkey-net` tests (`cargo test -p wristkey-net`) cover TLS pinning, framing, stale-response handling, rate limit.
+
+
+### Peer trust (Wi-Fi/RFCOMM)
+`wifi_peers` empty (default) = any TLS client may connect, but nothing is unlocked without a valid ECDSA signature from the paired watch key, so no fingerprint pairing is needed; only the PC fingerprint (`wifi_fingerprint.txt`) is pinned on the watch. Fill `wifi_peers` to additionally restrict who can connect. Residual risk: a stranger on the LAN can occupy the single link slot (DoS only).

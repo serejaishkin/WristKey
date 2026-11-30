@@ -142,7 +142,10 @@ async fn start_wifi(config: &wristkey_core::Config) {
     let _ = std::fs::write(files.dir().join("wifi_fingerprint.txt"), &id.fingerprint);
     let peers: Vec<String> = config.wifi_peers.clone();
     let allow: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync> =
-        std::sync::Arc::new(move |fp: &str| peers.iter().any(|p| p.eq_ignore_ascii_case(fp)));
+        // Empty list = accept any client certificate: identity is proven by the ECDSA signature
+        // that `session.verify_unlock` checks against the paired watch key, so no manual
+        // fingerprint step is needed. Listing fingerprints narrows who may even connect.
+        std::sync::Arc::new(move |fp: &str| peers.is_empty() || peers.iter().any(|p| p.eq_ignore_ascii_case(fp)));
     let bind = format!("0.0.0.0:{}", config.wifi_port);
     match wristkey_net::LinkHub::start(&bind, &id, allow).await {
         Ok(hub) => { info!("Wi-Fi link listening on {} (pc fingerprint {})", bind, id.fingerprint); let _ = WIFI.set(hub); }
