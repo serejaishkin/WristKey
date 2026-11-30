@@ -3,21 +3,30 @@
 use crate::exchange::{request_signature, ExchangeError};
 use crate::identity::Identity;
 use crate::ratelimit::RateLimiter;
-use crate::tls::{Conn, WifiServer};
+use crate::tls::{BoxStream, Conn, WifiServer};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
-type ServerConn = Conn<tokio_rustls::server::TlsStream<TcpStream>>;
+type ServerConn = Conn<BoxStream>;
 
 pub struct LinkHub {
     current: Arc<Mutex<Option<ServerConn>>>,
-    addr: SocketAddr,
+    addr: Option<SocketAddr>,
 }
 
 impl LinkHub {
+    /// A hub without a listener of its own; transports (RFCOMM, tests) push links with `offer`.
+    pub fn new() -> Self {
+        Self { current: Arc::new(Mutex::new(None)), addr: None }
+    }
+
+    /// Replace the current link with a newer authenticated one.
+    pub async fn offer(&self, conn: ServerConn) {
+        *self.current.lock().await = Some(conn);
+    }
+
     /// Bind and start accepting. `allow` decides by certificate fingerprint. A new allowed
     /// connection replaces the previous one (the watch reconnects after a drop).
     pub async fn start(
@@ -35,17 +44,17 @@ impl LinkHub {
                 match server.accept().await {
                     Ok(conn) => {
                         if limiter.allow(conn.peer_fingerprint()) {
-                            *slot.lock().await = Some(conn);
+                            *slot.lock().await = Some(conn.boxed());
                         }
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await, // drop, keep listening
                 }
             }
         });
-        Ok(Self { current, addr })
+        Ok(Self { current, addr: Some(addr) })
     }
 
-    pub fn local_addr(&self) -> SocketAddr { self.addr }
+    pub fn local_addr(&self) -> SocketAddr { self.addr.expect("hub has no TCP listener") }
 
     pub async fn connected(&self) -> bool { self.current.lock().await.is_some() }
 
@@ -65,4 +74,8 @@ impl LinkHub {
         }
         Some(res)
     }
+}
+
+impl Default for LinkHub {
+    fn default() -> Self { Self::new() }
 }

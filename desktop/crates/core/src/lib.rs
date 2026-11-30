@@ -246,6 +246,8 @@ pub struct Config {
     pub wifi_port: u16,
     /// SHA-256 fingerprints (hex) of watch certificates allowed to connect over Wi-Fi.
     pub wifi_peers: Vec<String>,
+    /// Accept the watch over Bluetooth classic RFCOMM (needs a daemon built with `--features rfcomm`).
+    pub rfcomm_enabled: bool,
 }
 
 impl Default for Config {
@@ -255,7 +257,7 @@ impl Default for Config {
             msa_server_url: String::new(), msa_token: String::new(), msa_account: String::new(),
             auto_unlock: true, auto_unlock_on_resume: true,
             unlock_mode: unlock_session::UnlockMode::Confirm, lock_on_leave: true,
-            wifi_enabled: false, wifi_port: 47653, wifi_peers: Vec::new() }
+            wifi_enabled: false, wifi_port: 47653, wifi_peers: Vec::new(), rfcomm_enabled: false }
     }
 }
 

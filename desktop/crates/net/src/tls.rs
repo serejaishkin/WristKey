@@ -74,11 +74,28 @@ fn key_of(id: &Identity) -> PrivateKeyDer<'static> {
     PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(id.key_der.clone()))
 }
 
+/// Any bidirectional byte stream (TLS, an RFCOMM bridge, a test duplex).
+pub trait AsyncStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncStream for T {}
+pub type BoxStream = Box<dyn AsyncStream>;
+
 /// A framed, authenticated link.
 pub struct Conn<S> {
     stream: S,
     reader: FrameReader,
     peer_fp: String,
+}
+
+impl<S: AsyncStream + 'static> Conn<S> {
+    /// Wrap an already-authenticated stream (`peer` is a label: fingerprint or Bluetooth address).
+    pub fn from_stream(stream: S, peer: &str) -> Self {
+        Conn { stream, reader: FrameReader::default(), peer_fp: peer.to_string() }
+    }
+
+    /// Erase the stream type so different transports can share one hub.
+    pub fn boxed(self) -> Conn<BoxStream> {
+        Conn { stream: Box::new(self.stream), reader: self.reader, peer_fp: self.peer_fp }
+    }
 }
 
 impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Conn<S> {

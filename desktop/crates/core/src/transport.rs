@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_FRAME: usize = 64 * 1024;
 
+/// Bluetooth classic (RFCOMM/SPP) service id advertised by the PC; the watch connects to it.
+pub const RFCOMM_SERVICE_UUID: &str = "b7a3f0d2-5c1e-4c8a-9f3b-77a1c2d4e6f8";
+
 /// Which physical link a message travelled over (for audit and policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

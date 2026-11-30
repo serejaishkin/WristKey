@@ -112,6 +112,26 @@ const RESPONSE_WAIT_SECS: u64 = 25;
 /// Wi-Fi link hub (mutual TLS, pinned fingerprints); started once if enabled in the config.
 static WIFI: std::sync::OnceLock<wristkey_net::LinkHub> = std::sync::OnceLock::new();
 
+/// RFCOMM link hub (links are pushed by the Windows RFCOMM acceptor).
+static RFCOMM: std::sync::OnceLock<std::sync::Arc<wristkey_net::LinkHub>> = std::sync::OnceLock::new();
+
+#[cfg(all(windows, feature = "rfcomm"))]
+mod rfcomm_win;
+
+async fn start_rfcomm(config: &wristkey_core::Config) {
+    if !config.rfcomm_enabled || RFCOMM.get().is_some() { return; }
+    #[cfg(all(windows, feature = "rfcomm"))]
+    {
+        let hub = std::sync::Arc::new(wristkey_net::LinkHub::new());
+        match rfcomm_win::start(hub.clone()).await {
+            Ok(()) => { let _ = RFCOMM.set(hub); }
+            Err(e) => warn!("rfcomm: could not start: {}", e),
+        }
+    }
+    #[cfg(not(all(windows, feature = "rfcomm")))]
+    warn!("rfcomm_enabled is set but this build has no RFCOMM support (build with --features rfcomm on Windows)");
+}
+
 async fn start_wifi(config: &wristkey_core::Config) {
     if !config.wifi_enabled || WIFI.get().is_some() { return; }
     let Some(files) = wristkey_core::session_audit::SessionFiles::default_dir() else { warn!("wifi: no data dir"); return; };
@@ -237,7 +257,7 @@ impl Daemon {
         // earlier re-pairs, so unlock always uses the record with the live key.
         if let Err(e) = self.session.dedupe_devices().await { warn!("duplicate cleanup failed: {}", e); }
         let mut ticker = interval(Duration::from_secs(2));
-        if let Ok(cfg) = self.session.load_config().await { start_wifi(&cfg).await; }
+        if let Ok(cfg) = self.session.load_config().await { start_wifi(&cfg).await; start_rfcomm(&cfg).await; }
 
         #[cfg(windows)]
         let _pipe_handle = {
@@ -972,9 +992,10 @@ mod pipe_server {
             }
         }
 
-        // Wi-Fi first when a pinned watch is connected over the LAN: same ECDSA challenge,
+        // Wi-Fi, then RFCOMM, when a watch is connected over them (pinned/paired); first is connected over the LAN: same ECDSA challenge,
         // same verification, no BLE round trip. Any failure falls through to BLE.
-        if let Some(hub) = WIFI.get() {
+        let links: [Option<&wristkey_net::LinkHub>; 2] = [WIFI.get(), RFCOMM.get().map(|h| h.as_ref())];
+        for hub in links.into_iter().flatten() {
             if hub.connected().await {
                 let challenge = session.begin_unlock(device.id).await?;
                 let mut challenge_bytes = challenge.to_bytes();

@@ -15,7 +15,7 @@ pub use exchange::{request_signature, ExchangeError};
 pub use hub::LinkHub;
 pub use identity::{fingerprint_of, Identity};
 pub use ratelimit::RateLimiter;
-pub use tls::{connect, Conn, NetError, WifiServer};
+pub use tls::{connect, AsyncStream, BoxStream, Conn, NetError, WifiServer};
 
 #[cfg(test)]
 mod tests {
@@ -151,5 +151,20 @@ mod tests {
         let sig = hub.request("r1", &[7], std::time::Duration::from_secs(2)).await.unwrap().unwrap();
         assert_eq!(sig, vec![1, 2, 3]);
         drop(w.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn hub_accepts_any_stream_via_offer() {
+        let hub = LinkHub::new();
+        let (pc_side, watch_side) = tokio::io::duplex(4096);
+        hub.offer(Conn::from_stream(pc_side, "AA:BB:CC:DD:EE:FF").boxed()).await;
+        let mut watch = Conn::from_stream(watch_side, "pc");
+        let w = tokio::spawn(async move {
+            let Msg::Challenge { request_id, .. } = watch.recv().await.unwrap() else { panic!() };
+            watch.send(&Msg::Response { request_id, signature_b64: "BAU=".into() }).await.unwrap();
+        });
+        let sig = hub.request("q", &[1], std::time::Duration::from_secs(2)).await.unwrap().unwrap();
+        assert_eq!(sig, vec![4, 5]);
+        w.await.unwrap();
     }
 }
