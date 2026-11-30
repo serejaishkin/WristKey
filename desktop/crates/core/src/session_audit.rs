@@ -21,6 +21,8 @@ pub struct SessionFiles { dir: PathBuf }
 impl SessionFiles {
     pub fn new(dir: PathBuf) -> Self { Self { dir } }
 
+    pub fn dir(&self) -> &std::path::Path { &self.dir }
+
     /// Same directory resolution as `SqliteStorage::open_default`.
     pub fn default_dir() -> Option<Self> {
         if let Ok(d) = std::env::var("WRISTKEY_DATA_DIR") {

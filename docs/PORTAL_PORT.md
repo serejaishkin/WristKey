@@ -16,7 +16,7 @@ we keep our signed challenge on every link.**
 
 ## Steps
 1. [x] License switch, NOTICE, `core/src/transport.rs` (framing + message set + tests).
-2. [ ] Daemon: `Transport` trait, link multiplexer feeding the hub (`Link::{Ble,Rfcomm,Wifi}`), per-link audit.
+2. [~] Daemon: Wi-Fi tried first in `try_do_ble_unlock`, falls back to BLE (`WIFI` hub, `start_wifi`; Config `wifi_enabled`, `wifi_port`=47653, `wifi_peers`). UNBUILT on Windows. TODO: per-link audit, RFCOMM in the same slot.
 3. [~] Wi-Fi: `wristkey-net` crate DONE (self-signed certs, fingerprint pinning both ways, framed mTLS link, rate limiter; 4 tests pass on Linux). TODO: mDNS announce, pairing handshake that exchanges fingerprints, wiring into the daemon hub.
 4. [ ] RFCOMM server (windows crate, Windows-only), persistent connection per device, request-id correlation, stale-response guard.
 5. [ ] Watch app: RFCOMM client, WebSocket client, transport selector, reconnect with backoff.
@@ -27,3 +27,8 @@ we keep our signed challenge on every link.**
 Ideas to take from the Portal study: early-unlock buffer (15 s) so an approval arriving before tiles exist is not lost;
 `requestId` correlation + cancel message; emergency-cancel keyboard shortcut; fail-safe guard that unregisters the CP
 after repeated LogonUI crashes.
+
+## Using Wi-Fi mode today (manual, until the pairing UI exists)
+1. In `config.toml` set `wifi_enabled = true` and `wifi_peers = ["<watch cert sha256 hex>"]`, restart the service.
+2. The PC fingerprint is written to `<data dir>\wifi_fingerprint.txt`; the watch must pin it.
+3. `wristkey-net` tests (`cargo test -p wristkey-net`) cover TLS pinning, framing, stale-response handling, rate limit.

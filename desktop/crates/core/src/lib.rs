@@ -241,6 +241,11 @@ pub struct Config {
     /// for good). Only fires if the watch was seen nearby since the last
     /// lock/unlock, so a watch app that is simply not running never locks you out.
     pub lock_on_leave: bool,
+    /// Accept the watch over Wi-Fi (mutual TLS, fingerprint pinned). Off by default.
+    pub wifi_enabled: bool,
+    pub wifi_port: u16,
+    /// SHA-256 fingerprints (hex) of watch certificates allowed to connect over Wi-Fi.
+    pub wifi_peers: Vec<String>,
 }
 
 impl Default for Config {
@@ -249,7 +254,8 @@ impl Default for Config {
             log_to_file: true, log_to_console: true, log_level: "info".into(),
             msa_server_url: String::new(), msa_token: String::new(), msa_account: String::new(),
             auto_unlock: true, auto_unlock_on_resume: true,
-            unlock_mode: unlock_session::UnlockMode::Confirm, lock_on_leave: true }
+            unlock_mode: unlock_session::UnlockMode::Confirm, lock_on_leave: true,
+            wifi_enabled: false, wifi_port: 47653, wifi_peers: Vec::new() }
     }
 }
 

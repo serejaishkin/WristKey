@@ -5,10 +5,14 @@
 //! SHA-256 fingerprint pinned at pairing time, not by a CA chain. Every unlock request still
 //! carries WristKey's ECDSA challenge/response on top of this link.
 
+mod exchange;
+mod hub;
 mod identity;
 mod ratelimit;
 mod tls;
 
+pub use exchange::{request_signature, ExchangeError};
+pub use hub::LinkHub;
 pub use identity::{fingerprint_of, Identity};
 pub use ratelimit::RateLimiter;
 pub use tls::{connect, Conn, NetError, WifiServer};
@@ -81,5 +85,71 @@ mod tests {
         assert!(!rl.allow_at("1.2.3.4", t0));
         assert!(rl.allow_at("5.6.7.8", t0));
         assert!(rl.allow_at("1.2.3.4", t0 + std::time::Duration::from_secs(11)));
+    }
+
+    async fn pair() -> (Conn<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>, Conn<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>) {
+        let server_id = Identity::generate("wristkey-pc").unwrap();
+        let client_id = Identity::generate("watch-1").unwrap();
+        let server = WifiServer::bind("127.0.0.1:0", &server_id, allow_only(client_id.fingerprint.clone())).await.unwrap();
+        let addr = server.local_addr();
+        let acc = tokio::spawn(async move { server.accept().await.unwrap() });
+        let c = connect(&addr.to_string(), &client_id, &server_id.fingerprint).await.unwrap();
+        (acc.await.unwrap(), c)
+    }
+
+    #[tokio::test]
+    async fn exchange_returns_matching_signature_and_ignores_stale() {
+        let (mut pc, mut watch) = pair().await;
+        let watch_task = tokio::spawn(async move {
+            let Msg::Challenge { request_id, .. } = watch.recv().await.unwrap() else { panic!() };
+            // a stale answer to an older request first, then the real one
+            watch.send(&Msg::Response { request_id: "old".into(), signature_b64: "AAAA".into() }).await.unwrap();
+            watch.send(&Msg::Response { request_id, signature_b64: "AQID".into() }).await.unwrap();
+        });
+        let sig = request_signature(&mut pc, "r1", &[9, 9], std::time::Duration::from_secs(2)).await.unwrap();
+        assert_eq!(sig, vec![1, 2, 3]);
+        watch_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exchange_reports_reject() {
+        let (mut pc, mut watch) = pair().await;
+        tokio::spawn(async move {
+            let Msg::Challenge { request_id, .. } = watch.recv().await.unwrap() else { panic!() };
+            watch.send(&Msg::Reject { request_id, reason: "not on wrist".into() }).await.unwrap();
+        });
+        let err = request_signature(&mut pc, "r2", &[1], std::time::Duration::from_secs(2)).await.unwrap_err();
+        assert_eq!(err, ExchangeError::Rejected("not on wrist".into()));
+    }
+
+    #[tokio::test]
+    async fn exchange_times_out_and_sends_cancel() {
+        let (mut pc, mut watch) = pair().await;
+        let watch_task = tokio::spawn(async move {
+            let _ = watch.recv().await.unwrap(); // challenge
+            matches!(watch.recv().await.unwrap(), Msg::Cancel { .. })
+        });
+        let err = request_signature(&mut pc, "r3", &[1], std::time::Duration::from_millis(200)).await.unwrap_err();
+        assert_eq!(err, ExchangeError::Timeout);
+        assert!(watch_task.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn hub_serves_requests_and_reports_absence() {
+        let server_id = Identity::generate("wristkey-pc").unwrap();
+        let client_id = Identity::generate("watch-1").unwrap();
+        let hub = LinkHub::start("127.0.0.1:0", &server_id, allow_only(client_id.fingerprint.clone())).await.unwrap();
+        assert!(hub.request("x", &[1], std::time::Duration::from_millis(50)).await.is_none());
+
+        let mut watch = connect(&hub.local_addr().to_string(), &client_id, &server_id.fingerprint).await.unwrap();
+        for _ in 0..50 { if hub.connected().await { break; } tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        let w = tokio::spawn(async move {
+            let Msg::Challenge { request_id, .. } = watch.recv().await.unwrap() else { panic!() };
+            watch.send(&Msg::Response { request_id, signature_b64: "AQID".into() }).await.unwrap();
+            watch
+        });
+        let sig = hub.request("r1", &[7], std::time::Duration::from_secs(2)).await.unwrap().unwrap();
+        assert_eq!(sig, vec![1, 2, 3]);
+        drop(w.await.unwrap());
     }
 }

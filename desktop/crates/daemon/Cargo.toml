@@ -19,6 +19,7 @@ wristkey-platform-win = { path = "../platform-win" }
 wristkey-platform-linux = { path = "../platform-linux" }
 wristkey-platform-macos = { path = "../platform-macos" }
 wristkey-crypto = { path = "../crypto" }
+wristkey-net = { path = "../net" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

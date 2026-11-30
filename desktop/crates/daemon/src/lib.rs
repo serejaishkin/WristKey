@@ -109,6 +109,27 @@ const RESPONSE_CHAR: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567892";
 // recent, so this window only matters for negative answers.
 const RESPONSE_WAIT_SECS: u64 = 25;
 
+/// Wi-Fi link hub (mutual TLS, pinned fingerprints); started once if enabled in the config.
+static WIFI: std::sync::OnceLock<wristkey_net::LinkHub> = std::sync::OnceLock::new();
+
+async fn start_wifi(config: &wristkey_core::Config) {
+    if !config.wifi_enabled || WIFI.get().is_some() { return; }
+    let Some(files) = wristkey_core::session_audit::SessionFiles::default_dir() else { warn!("wifi: no data dir"); return; };
+    let id = match wristkey_net::Identity::load_or_create(files.dir(), "wristkey-pc") {
+        Ok(id) => id,
+        Err(e) => { warn!("wifi: identity failed: {}", e); return; }
+    };
+    let _ = std::fs::write(files.dir().join("wifi_fingerprint.txt"), &id.fingerprint);
+    let peers: Vec<String> = config.wifi_peers.clone();
+    let allow: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync> =
+        std::sync::Arc::new(move |fp: &str| peers.iter().any(|p| p.eq_ignore_ascii_case(fp)));
+    let bind = format!("0.0.0.0:{}", config.wifi_port);
+    match wristkey_net::LinkHub::start(&bind, &id, allow).await {
+        Ok(hub) => { info!("Wi-Fi link listening on {} (pc fingerprint {})", bind, id.fingerprint); let _ = WIFI.set(hub); }
+        Err(e) => warn!("wifi: could not start on {}: {}", bind, e),
+    }
+}
+
 /// Wait for a watch response to a written challenge.
 ///
 /// Delivery is polled by READING the response characteristic (the Android
@@ -216,6 +237,7 @@ impl Daemon {
         // earlier re-pairs, so unlock always uses the record with the live key.
         if let Err(e) = self.session.dedupe_devices().await { warn!("duplicate cleanup failed: {}", e); }
         let mut ticker = interval(Duration::from_secs(2));
+        if let Ok(cfg) = self.session.load_config().await { start_wifi(&cfg).await; }
 
         #[cfg(windows)]
         let _pipe_handle = {
@@ -947,6 +969,29 @@ mod pipe_server {
         if let Some(ts) = token {
             if now_ms - ts > 30_000 {
                 return Err(WristKeyError::Protocol("unlock token expired".into()));
+            }
+        }
+
+        // Wi-Fi first when a pinned watch is connected over the LAN: same ECDSA challenge,
+        // same verification, no BLE round trip. Any failure falls through to BLE.
+        if let Some(hub) = WIFI.get() {
+            if hub.connected().await {
+                let challenge = session.begin_unlock(device.id).await?;
+                let mut challenge_bytes = challenge.to_bytes();
+                if force_tap { challenge_bytes.push(1); }
+                let request_id = chrono::Utc::now().timestamp_millis().to_string();
+                match hub.request(&request_id, &challenge_bytes, Duration::from_secs(RESPONSE_WAIT_SECS)).await {
+                    Some(Ok(data)) if data.len() >= 65 => {
+                        let response = Response { signature: data[..64].to_vec(), user_present: data[64] != 0, timestamp: chrono::Utc::now() };
+                        session.verify_unlock(&response).await?;
+                        let encrypted = device.windows_password.clone()
+                            .ok_or_else(|| WristKeyError::Session("windows password not configured".into()))?;
+                        return unprotect_password(&encrypted);
+                    }
+                    Some(Ok(data)) => warn!("wifi unlock: response too short ({} bytes); trying BLE", data.len()),
+                    Some(Err(e)) => warn!("wifi unlock failed: {}; trying BLE", e),
+                    None => {}
+                }
             }
         }
 
