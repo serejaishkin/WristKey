@@ -275,6 +275,29 @@ fn find_credential_provider_dll(app: &tauri::AppHandle) -> Option<std::path::Pat
     candidates.push(std::path::PathBuf::from(r"C:\Users\serge\Desktop\src\wristkey_credential_provider.dll"));
     candidates.into_iter().find(|p|p.exists())
 }
+/// Wi-Fi (LAN) server state published by the service (`wifi_status.json`): port, PC fingerprint,
+/// pairing code while a window is open, paired devices. `fresh` = written within the last 5 s.
+#[tauri::command] async fn get_wifi_status()->Result<serde_json::Value,String>{
+    let files=wristkey_core::session_audit::SessionFiles::default_dir().ok_or("no data dir")?;
+    let path=files.dir().join("wifi_status.json");
+    let fresh=std::fs::metadata(&path).and_then(|m|m.modified()).ok()
+        .and_then(|t|t.elapsed().ok()).map(|d|d.as_secs()<5).unwrap_or(false);
+    let mut v:serde_json::Value=std::fs::read(&path).ok().and_then(|b|serde_json::from_slice(&b).ok())
+        .unwrap_or_else(||serde_json::json!({"enabled":false}));
+    v["fresh"]=serde_json::json!(fresh);
+    Ok(v)}
+/// Wi-Fi settings/pairing go through the service's admin-only pipe, so the app relaunches itself
+/// elevated (`--wifi-admin <pair_start|pair_stop|remove <fingerprint>|enable [port]|disable>`).
+#[cfg(target_os="windows")]
+#[tauri::command] async fn wifi_admin(action:String,arg:Option<String>)->Result<String,String>{
+    if !matches!(action.as_str(),"pair_start"|"pair_stop"|"remove"|"enable"|"disable") {return Err("unknown action".into());}
+    let mut args:Vec<String>=vec!["--wifi-admin".into(),action];
+    if let Some(a)=arg { if !a.chars().all(|c|c.is_ascii_alphanumeric()) {return Err("bad argument".into());} args.push(a); }
+    let refs:Vec<&str>=args.iter().map(|s|s.as_str()).collect();
+    if WindowsSecurity::relaunch_elevated(&refs){Ok("elevating".into())}else{Err("Administrator rights are required and the elevation prompt was cancelled or failed.".into())}}
+#[cfg(not(target_os="windows"))]
+#[tauri::command] async fn wifi_admin(_action:String,_arg:Option<String>)->Result<String,String>{Err("Wi-Fi server administration is only available on Windows".into())}
+
 // Install is one button in the app: if we're not elevated, relaunch
 // ourselves with a UAC prompt (`--register-cp`, handled in main() below)
 // instead of failing outright. The elevated child does the CLSID/registry
@@ -449,6 +472,37 @@ async fn main() {
                 Err(e) => { WindowsSecurity::report_elevated_result(title, false, &e); std::process::exit(1); }
             }
         }
+        if let Some(i) = args.iter().position(|a| a == "--wifi-admin") {
+            use std::io::{BufRead, Write};
+            let title = "WristKey: Wi-Fi";
+            let action = args.get(i + 1).map(|s| s.as_str()).unwrap_or("");
+            let arg = args.get(i + 2).map(|s| s.as_str());
+            let req = match (action, arg) {
+                ("pair_start", _) => serde_json::json!({"action":"wifi_pair_start"}),
+                ("pair_stop", _) => serde_json::json!({"action":"wifi_pair_stop"}),
+                ("remove", Some(fp)) => serde_json::json!({"action":"wifi_peer_remove","fingerprint":fp}),
+                ("enable", port) => serde_json::json!({"action":"wifi_configure","enabled":true,"port":port.and_then(|p|p.parse::<u64>().ok())}),
+                ("disable", _) => serde_json::json!({"action":"wifi_configure","enabled":false}),
+                _ => { WindowsSecurity::report_elevated_result(title, false, "bad arguments"); std::process::exit(2); }
+            };
+            let outcome = (|| -> Result<serde_json::Value, String> {
+                let f = std::fs::OpenOptions::new().read(true).write(true).open(r"\\.\pipe\wristkey")
+                    .map_err(|e| format!("cannot reach the WristKey service ({}). Is it running?", e))?;
+                let mut w = &f;
+                w.write_all(format!("{}\n", req).as_bytes()).map_err(|e| e.to_string())?;
+                let mut line = String::new();
+                std::io::BufReader::new(&f).read_line(&mut line).map_err(|e| e.to_string())?;
+                serde_json::from_str(line.trim()).map_err(|e| e.to_string())
+            })();
+            match outcome {
+                Ok(v) if v["status"] == "success" => {
+                    if v["restart_required"] == true { WindowsSecurity::report_elevated_result(title, true, "Saved. Restart the WristKey service to apply (disable / port change)."); }
+                    std::process::exit(0);
+                }
+                Ok(v) => { WindowsSecurity::report_elevated_result(title, false, v["message"].as_str().unwrap_or("service refused the request")); std::process::exit(1); }
+                Err(e) => { WindowsSecurity::report_elevated_result(title, false, &e); std::process::exit(1); }
+            }
+        }
         if args.iter().any(|a| a == "--fix-signin-tiles") {
             let title = "WristKey: sign-in tiles";
             match flag_arg("--fix-signin-tiles") {
@@ -494,4 +548,4 @@ async fn main() {
             warn!("Service auto-start: {}", e);
         }
     }
-}tauri::Builder::default().manage(app_state).invoke_handler(tauri::generate_handler![get_session_status,get_status,get_paired_devices,get_proximity_status,scan_devices,pair_device,forget_device,calibrate_device,start_daemon,stop_daemon,set_windows_password,clear_windows_password,get_config,update_config,set_config,get_msa_config,set_msa_config,check_msa_connection,start_msa_server,stop_msa_server,msa_server_status,get_logs,get_log_dir,lock_screen,register_credential_provider,unregister_credential_provider,train_pc_touch,get_pc_touch_status,clear_pc_touch,verify_pc_touch,start_watch_training,subscribe_watch_training,get_watch_training_status,install_windows_service,uninstall_windows_service,get_windows_service_status,get_local_lan_address,get_lan_bootstrap,fix_signin_tiles,get_cp_registered,set_cp_registered]).setup(|app|{let s:tauri::State<Arc<AppState>>=app.state();let session=s.session.clone();let ble=s.ble.clone();let platform=s.platform.clone();let conn_mgr=s.conn_mgr.clone();#[cfg(windows)]let service_running=service::win_service::get_service_status().map(|st|st=="Running"||st=="StartPending").unwrap_or(false);#[cfg(not(windows))]let service_running=false;if service_running{info!("Windows service is running; skipping in-process daemon to avoid pipe/BLE conflict")}else{tauri::async_runtime::spawn(async move{let (_shutdown_tx,shutdown_rx)=watch::channel(());let daemon=Daemon::new(session,ble,platform,conn_mgr);if let Err(e)=daemon.run(shutdown_rx).await{error!("Background daemon error: {}",e)}});}let handle=app.handle().clone();let quit_item=MenuItem::with_id(&handle,"quit","Quit",true,None::<&str>)?;let menu=Menu::with_items(&handle,&[&PredefinedMenuItem::separator(&handle)?,&quit_item])?;let _tray=TrayIconBuilder::new().icon(handle.default_window_icon().unwrap().clone()).menu(&menu).on_menu_event(|app,event|{if event.id().as_ref()=="quit"{app.exit(0)}}).on_tray_icon_event(|tray,event|{if matches!(event, TrayIconEvent::DoubleClick { .. }) {let app=tray.app_handle();if let Some(window)=app.get_webview_window("main"){let _=window.show();let _=window.set_focus();}}}).build(&handle)?;Ok(())}).on_window_event(|window,event|{if let tauri::WindowEvent::CloseRequested{api,..}=event{window.hide().ok();api.prevent_close()}}).build(tauri::generate_context!()).expect("error while running tauri application").run(|_app_handle,event|{if let RunEvent::ExitRequested{api,..}=event{api.prevent_exit()}});}
+}tauri::Builder::default().manage(app_state).invoke_handler(tauri::generate_handler![get_session_status,get_wifi_status,wifi_admin,get_status,get_paired_devices,get_proximity_status,scan_devices,pair_device,forget_device,calibrate_device,start_daemon,stop_daemon,set_windows_password,clear_windows_password,get_config,update_config,set_config,get_msa_config,set_msa_config,check_msa_connection,start_msa_server,stop_msa_server,msa_server_status,get_logs,get_log_dir,lock_screen,register_credential_provider,unregister_credential_provider,train_pc_touch,get_pc_touch_status,clear_pc_touch,verify_pc_touch,start_watch_training,subscribe_watch_training,get_watch_training_status,install_windows_service,uninstall_windows_service,get_windows_service_status,get_local_lan_address,get_lan_bootstrap,fix_signin_tiles,get_cp_registered,set_cp_registered]).setup(|app|{let s:tauri::State<Arc<AppState>>=app.state();let session=s.session.clone();let ble=s.ble.clone();let platform=s.platform.clone();let conn_mgr=s.conn_mgr.clone();#[cfg(windows)]let service_running=service::win_service::get_service_status().map(|st|st=="Running"||st=="StartPending").unwrap_or(false);#[cfg(not(windows))]let service_running=false;if service_running{info!("Windows service is running; skipping in-process daemon to avoid pipe/BLE conflict")}else{tauri::async_runtime::spawn(async move{let (_shutdown_tx,shutdown_rx)=watch::channel(());let daemon=Daemon::new(session,ble,platform,conn_mgr);if let Err(e)=daemon.run(shutdown_rx).await{error!("Background daemon error: {}",e)}});}let handle=app.handle().clone();let quit_item=MenuItem::with_id(&handle,"quit","Quit",true,None::<&str>)?;let menu=Menu::with_items(&handle,&[&PredefinedMenuItem::separator(&handle)?,&quit_item])?;let _tray=TrayIconBuilder::new().icon(handle.default_window_icon().unwrap().clone()).menu(&menu).on_menu_event(|app,event|{if event.id().as_ref()=="quit"{app.exit(0)}}).on_tray_icon_event(|tray,event|{if matches!(event, TrayIconEvent::DoubleClick { .. }) {let app=tray.app_handle();if let Some(window)=app.get_webview_window("main"){let _=window.show();let _=window.set_focus();}}}).build(&handle)?;Ok(())}).on_window_event(|window,event|{if let tauri::WindowEvent::CloseRequested{api,..}=event{window.hide().ok();api.prevent_close()}}).build(tauri::generate_context!()).expect("error while running tauri application").run(|_app_handle,event|{if let RunEvent::ExitRequested{api,..}=event{api.prevent_exit()}});}

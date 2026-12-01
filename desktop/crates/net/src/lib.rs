@@ -5,16 +5,19 @@
 //! SHA-256 fingerprint pinned at pairing time, not by a CA chain. Every unlock request still
 //! carries WristKey's ECDSA challenge/response on top of this link.
 
+pub mod discovery;
 mod exchange;
 mod hub;
 mod identity;
 mod pairing;
+mod peers;
 mod ratelimit;
 mod tls;
 
 pub use exchange::{request_signature, ExchangeError};
 pub use hub::LinkHub;
 pub use identity::{fingerprint_of, Identity};
+pub use peers::{Peer, PeerStore};
 pub use pairing::{proof_for, Pairing, PAIRING_TTL};
 pub use ratelimit::RateLimiter;
 pub use tls::{connect, connect_unpinned, AsyncStream, BoxStream, Conn, NetError, WifiServer};

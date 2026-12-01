@@ -257,7 +257,7 @@ impl Default for Config {
             msa_server_url: String::new(), msa_token: String::new(), msa_account: String::new(),
             auto_unlock: true, auto_unlock_on_resume: true,
             unlock_mode: unlock_session::UnlockMode::Confirm, lock_on_leave: true,
-            wifi_enabled: false, wifi_port: 47653, wifi_peers: Vec::new(), rfcomm_enabled: false }
+            wifi_enabled: false, wifi_port: 29170, wifi_peers: Vec::new(), rfcomm_enabled: false }
     }
 }
 

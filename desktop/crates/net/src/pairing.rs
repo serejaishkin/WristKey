@@ -36,6 +36,14 @@ impl Pairing {
         }
     }
 
+    /// The code of the open window (shown on the PC only; never sent over the network).
+    pub fn current_code(&self) -> Option<String> {
+        match &*self.inner.lock().unwrap() {
+            Some(w) if Instant::now() < w.until => Some(w.code.clone()),
+            _ => None,
+        }
+    }
+
     pub fn active(&self) -> bool { self.remaining_secs() > 0 }
 
     /// Check a client's proof. One window allows `MAX_ATTEMPTS` tries and closes after a success.

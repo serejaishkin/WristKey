@@ -210,5 +210,21 @@
   "signin_mode_confirm": "Confirm on the watch (tap)",
   "signin_mode_silent": "Silent (watch on wrist, no tap)",
   "signin_mode_manual": "Manual (button on the tile)",
-  "signin_mode_hint": "Silent needs the new watch app; the watch still asks for a tap when it is off the wrist."
+  "signin_mode_hint": "Silent needs the new watch app; the watch still asks for a tap when it is off the wrist.",
+  "wifi_title": "Wi-Fi (LAN) link",
+  "wifi_desc": "The watch connects to this PC over your Wi-Fi (encrypted, pinned certificates). Pair it once with a code.",
+  "wifi_enable": "Wi-Fi server",
+  "wifi_enable_btn": "Enable",
+  "wifi_disable": "Disable",
+  "wifi_running": "Running",
+  "wifi_off": "Off",
+  "wifi_restart_needed": "Enabled — restart the WristKey service to apply",
+  "wifi_address": "Address",
+  "wifi_fingerprint": "PC fingerprint",
+  "wifi_code_hint": "Enter this code on the watch",
+  "wifi_pair": "Pair a new device",
+  "wifi_pair_stop": "Cancel",
+  "wifi_peers": "Paired devices",
+  "wifi_no_peers": "No paired devices yet.",
+  "wifi_remove": "Remove"
 }

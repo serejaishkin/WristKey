@@ -132,23 +132,90 @@ async fn start_rfcomm(config: &wristkey_core::Config) {
     warn!("rfcomm_enabled is set but this build has no RFCOMM support (build with --features rfcomm on Windows)");
 }
 
+/// Everything the pipe/UI needs about the Wi-Fi server.
+pub struct WifiCtx {
+    pub pairing: std::sync::Arc<wristkey_net::Pairing>,
+    pub peers: std::sync::Arc<wristkey_net::PeerStore>,
+    pub fingerprint: String,
+    pub port: u16,
+}
+static WIFI_CTX: std::sync::OnceLock<WifiCtx> = std::sync::OnceLock::new();
+
+/// This PC's LAN address as the OS would route to the internet (no packets are sent).
+fn local_ip() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("8.8.8.8:80").ok()?;
+    Some(s.local_addr().ok()?.ip().to_string())
+}
+
+fn wifi_status_json() -> serde_json::Value {
+    let Some(c) = WIFI_CTX.get() else { return serde_json::json!({"status":"success","enabled":false,"configured": wifi_settings_file().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<WifiSettings>(&b).ok()).map(|w| w.enabled).unwrap_or(false)}) };
+    serde_json::json!({
+        "status": "success", "enabled": true, "port": c.port, "fingerprint": c.fingerprint,
+        "address": local_ip(), "pairing_remaining": c.pairing.remaining_secs(),
+        "peers": c.peers.list().iter().map(|p| serde_json::json!({"fingerprint": p.fingerprint, "name": p.name, "added": p.added_unix})).collect::<Vec<_>>(),
+    })
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+struct WifiSettings { enabled: bool, port: u16 }
+
+fn wifi_settings_file() -> Option<std::path::PathBuf> {
+    wristkey_core::session_audit::SessionFiles::default_dir().map(|f| f.dir().join("wifi_config.json"))
+}
+
+/// `wifi_config.json` (written by the elevated settings helper through the pipe) wins over config.toml.
+fn load_wifi_settings(config: &wristkey_core::Config) -> WifiSettings {
+    wifi_settings_file()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(WifiSettings { enabled: config.wifi_enabled, port: config.wifi_port })
+}
+
+/// Publish Wi-Fi state for the app (the app cannot use the admin-only pipe; see get_session_status).
+pub fn publish_wifi_status() {
+    let Some(files) = wristkey_core::session_audit::SessionFiles::default_dir() else { return };
+    let mut v = wifi_status_json();
+    if let Some(c) = WIFI_CTX.get() {
+        if let Some(code) = c.pairing.current_code() { v["code"] = serde_json::json!(code); }
+    }
+    let path = files.dir().join("wifi_status.json");
+    let tmp = files.dir().join("wifi_status.json.tmp");
+    if let Ok(b) = serde_json::to_vec(&v) { if std::fs::write(&tmp, b).is_ok() { let _ = std::fs::rename(&tmp, &path); } }
+}
+
 async fn start_wifi(config: &wristkey_core::Config) {
-    if !config.wifi_enabled || WIFI.get().is_some() { return; }
+    let settings = load_wifi_settings(config);
+    if !settings.enabled || WIFI.get().is_some() { return; }
     let Some(files) = wristkey_core::session_audit::SessionFiles::default_dir() else { warn!("wifi: no data dir"); return; };
     let id = match wristkey_net::Identity::load_or_create(files.dir(), "wristkey-pc") {
         Ok(id) => id,
         Err(e) => { warn!("wifi: identity failed: {}", e); return; }
     };
     let _ = std::fs::write(files.dir().join("wifi_fingerprint.txt"), &id.fingerprint);
-    let peers: Vec<String> = config.wifi_peers.clone();
-    let allow: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync> =
-        // Empty list = accept any client certificate: identity is proven by the ECDSA signature
-        // that `session.verify_unlock` checks against the paired watch key, so no manual
-        // fingerprint step is needed. Listing fingerprints narrows who may even connect.
-        std::sync::Arc::new(move |fp: &str| peers.is_empty() || peers.iter().any(|p| p.eq_ignore_ascii_case(fp)));
-    let bind = format!("0.0.0.0:{}", config.wifi_port);
-    match wristkey_net::LinkHub::start(&bind, &id, allow).await {
-        Ok(hub) => { info!("Wi-Fi link listening on {} (pc fingerprint {})", bind, id.fingerprint); let _ = WIFI.set(hub); }
+    let peers = std::sync::Arc::new(wristkey_net::PeerStore::open(files.dir().join("wifi_peers.json")));
+    // Fingerprints typed into the old config key still count as paired.
+    for legacy in &config.wifi_peers { if !peers.contains(legacy) { peers.add(legacy, "config.toml"); } }
+    let pairing = std::sync::Arc::new(wristkey_net::Pairing::new());
+    let allow_peers = peers.clone();
+    let allow: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync> = std::sync::Arc::new(move |fp: &str| allow_peers.contains(fp));
+    let paired_peers = peers.clone();
+    let on_paired: std::sync::Arc<dyn Fn(&str, &str) + Send + Sync> = std::sync::Arc::new(move |fp: &str, name: &str| {
+        info!("Wi-Fi: paired new device '{}' ({})", name, fp);
+        audit("wifi_pair", name);
+        paired_peers.add(fp, name);
+    });
+    let bind = format!("0.0.0.0:{}", settings.port);
+    match wristkey_net::LinkHub::start(&bind, &id, allow, pairing.clone(), on_paired).await {
+        Ok(hub) => {
+            info!("Wi-Fi link listening on {} (pc fingerprint {})", bind, id.fingerprint);
+            let _ = WIFI.set(hub);
+            let _ = WIFI_CTX.set(WifiCtx { pairing, peers, fingerprint: id.fingerprint.clone(), port: settings.port });
+            let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WristKey PC".into());
+            let udp = format!("0.0.0.0:{}", settings.port);
+            tokio::spawn(async move { if let Err(e) = wristkey_net::discovery::serve(&udp, settings.port, host).await { warn!("wifi discovery stopped: {}", e); } });
+            tokio::spawn(async { loop { publish_wifi_status(); tokio::time::sleep(Duration::from_secs(1)).await; } });
+        }
         Err(e) => warn!("wifi: could not start on {}: {}", bind, e),
     }
 }
@@ -876,6 +943,40 @@ mod pipe_server {
                 let mut h = hub();
                 h.handle(wristkey_core::unlock_session::Event::ManualUnlock);
                 snapshot_json(&h.snapshot())
+            }
+            "wifi_status" => wifi_status_json(),
+            "wifi_configure" => {
+                let enabled = request.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                let port = request.get("port").and_then(|v| v.as_u64()).filter(|p| (1024..=65535).contains(p)).map(|p| p as u16)
+                    .unwrap_or_else(|| load_wifi_settings(&config).port);
+                if let Some(p) = wifi_settings_file() {
+                    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+                    let _ = std::fs::write(p, serde_json::to_vec(&WifiSettings { enabled, port }).unwrap_or_default());
+                }
+                audit("wifi_configure", &format!("enabled={} port={}", enabled, port));
+                start_wifi(&config).await; // starts now when newly enabled; disabling/port change apply after a service restart
+                publish_wifi_status();
+                let mut v = wifi_status_json();
+                v["restart_required"] = serde_json::json!(!enabled && WIFI.get().is_some() || WIFI_CTX.get().map_or(false, |c| c.port != port));
+                v
+            }
+            "wifi_pair_start" => match WIFI_CTX.get() {
+                Some(c) => {
+                    let code = c.pairing.start(wristkey_net::PAIRING_TTL);
+                    audit("wifi_pair_window", "opened");
+                    let mut v = wifi_status_json();
+                    v["code"] = serde_json::json!(code);
+                    v
+                }
+                None => serde_json::json!({"status":"error","message":"Wi-Fi server is not running (enable it in settings and restart the service)"}),
+            },
+            "wifi_pair_stop" => { if let Some(c) = WIFI_CTX.get() { c.pairing.stop(); } wifi_status_json() }
+            "wifi_peer_remove" => {
+                if let Some(c) = WIFI_CTX.get() {
+                    let fp = request.get("fingerprint").and_then(|v| v.as_str()).unwrap_or("");
+                    if c.peers.remove(fp) { audit("wifi_peer_removed", fp); }
+                }
+                wifi_status_json()
             }
             "session_state" => {
                 let mut v = snapshot_json(&hub().snapshot());

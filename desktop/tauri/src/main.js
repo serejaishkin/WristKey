@@ -420,6 +420,43 @@ async function uninstallService() {
     finally { btn.disabled = false; btn.textContent = '🗑 Uninstall Service'; }
 }
 
+
+// ---- Wi-Fi (LAN) link: server state comes from the service via wifi_status.json; changes go through an elevated helper ----
+let wifiLast = null;
+async function refreshWifi() {
+    const st = document.getElementById('wifiState'); if (!st) return;
+    let v; try { v = await invoke('get_wifi_status'); } catch (e) { return; }
+    wifiLast = v;
+    const on = v && v.enabled && v.fresh;
+    st.textContent = on ? t('wifi_running') : (v && v.configured ? t('wifi_restart_needed') : t('wifi_off'));
+    const btn = document.getElementById('wifiToggleBtn'); btn.textContent = (v && (v.enabled || v.configured)) ? t('wifi_disable') : t('wifi_enable_btn');
+    document.getElementById('wifiInfo').style.display = on ? 'block' : 'none';
+    if (!on) return;
+    document.getElementById('wifiAddr').textContent = (v.address || '?') + ':' + v.port;
+    document.getElementById('wifiFp').textContent = v.fingerprint || '';
+    const left = v.pairing_remaining || 0;
+    document.getElementById('wifiCodeBox').style.display = (left > 0 && v.code) ? 'block' : 'none';
+    document.getElementById('wifiPairStopBtn').style.display = left > 0 ? 'inline-block' : 'none';
+    if (v.code) document.getElementById('wifiCode').textContent = v.code;
+    document.getElementById('wifiCodeLeft').textContent = left;
+    const box = document.getElementById('wifiPeers'); box.innerHTML = '';
+    const peers = v.peers || [];
+    if (!peers.length) { box.innerHTML = '<p class="hint">' + t('wifi_no_peers') + '</p>'; return; }
+    for (const p of peers) {
+        const row = document.createElement('div'); row.className = 'toggle-row';
+        const info = document.createElement('div'); const name = document.createElement('strong'); name.textContent = p.name || '?';
+        const fp = document.createElement('p'); fp.className = 'hint'; fp.style.fontSize = '11px'; fp.textContent = (p.fingerprint || '').slice(0, 16) + '…';
+        info.append(name, fp);
+        const rm = document.createElement('button'); rm.className = 'btn'; rm.type = 'button'; rm.textContent = t('wifi_remove');
+        rm.addEventListener('click', () => wifiAdmin('remove', p.fingerprint));
+        row.append(info, rm); box.appendChild(row);
+    }
+}
+async function wifiAdmin(action, arg) {
+    try { await invoke('wifi_admin', { action, arg: arg || null }); setTimeout(refreshWifi, 1500); }
+    catch (e) { alert(String(e)); }
+}
+
 document.addEventListener('DOMContentLoaded', function() {
     window.WristKeyI18n.init().then(function() {
         window.WristKeyI18n.applyTranslations();
@@ -458,5 +495,9 @@ document.addEventListener('DOMContentLoaded', function() {
     bootstrapLan();
     document.getElementById('msaDetectBtn')?.addEventListener('click', detectLanAddress);
     document.getElementById('cpFixBtn')?.addEventListener('click', fixSigninTiles);
+    document.getElementById('wifiToggleBtn')?.addEventListener('click', () => { const v = wifiLast || {}; wifiAdmin((v.enabled || v.configured) ? 'disable' : 'enable'); });
+    document.getElementById('wifiPairBtn')?.addEventListener('click', () => wifiAdmin('pair_start'));
+    document.getElementById('wifiPairStopBtn')?.addEventListener('click', () => wifiAdmin('pair_stop'));
+    refreshWifi(); setInterval(refreshWifi, 2000);
     refreshStatus(); refreshDevices(); loadConfig(); loadMsaConfig(); refreshMsaServerStatus(); loadLogDir(); refreshServiceStatus(); setInterval(refreshStatus, 3000); refreshSession(); setInterval(refreshSession, 2000); setInterval(measureRssi, 5000); setInterval(refreshServiceStatus, 10000);
 });
