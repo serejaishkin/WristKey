@@ -36,6 +36,11 @@ pub enum Msg {
     Reject { request_id: String, reason: String },
     /// PC -> watch: lock-screen state hint (`locked`, `unlocked`, ...).
     State { state: String },
+    /// Watch -> PC (first message of an unpaired connection): join using the pairing code shown
+    /// on the PC. `proof` = hex SHA-256 over code + both certificate fingerprints (never the code).
+    Pair { name: String, proof: String },
+    /// PC -> watch: pairing outcome; on success `proof` lets the watch verify the PC knew the code.
+    PairResult { ok: bool, proof: String, reason: String },
     /// Keep-alive / presence ping.
     Ping { seq: u64 },
     Pong { seq: u64 },

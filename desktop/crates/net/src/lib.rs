@@ -8,14 +8,16 @@
 mod exchange;
 mod hub;
 mod identity;
+mod pairing;
 mod ratelimit;
 mod tls;
 
 pub use exchange::{request_signature, ExchangeError};
 pub use hub::LinkHub;
 pub use identity::{fingerprint_of, Identity};
+pub use pairing::{proof_for, Pairing, PAIRING_TTL};
 pub use ratelimit::RateLimiter;
-pub use tls::{connect, AsyncStream, BoxStream, Conn, NetError, WifiServer};
+pub use tls::{connect, connect_unpinned, AsyncStream, BoxStream, Conn, NetError, WifiServer};
 
 #[cfg(test)]
 mod tests {
@@ -35,7 +37,8 @@ mod tests {
         let addr = server.local_addr();
 
         let srv = tokio::spawn(async move {
-            let mut conn = server.accept().await.unwrap();
+            let (mut conn, trusted) = server.accept().await.unwrap();
+            assert!(trusted);
             let msg = conn.recv().await.unwrap();
             assert_eq!(msg, Msg::Ping { seq: 7 });
             conn.send(&Msg::Pong { seq: 7 }).await.unwrap();
@@ -49,19 +52,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_client_is_rejected() {
+    async fn unknown_client_is_flagged_untrusted() {
         let server_id = Identity::generate("wristkey-pc").unwrap();
         let stranger = Identity::generate("stranger").unwrap();
         let known = Identity::generate("watch-1").unwrap();
         let server = WifiServer::bind("127.0.0.1:0", &server_id, allow_only(known.fingerprint.clone())).await.unwrap();
         let addr = server.local_addr();
-        let srv = tokio::spawn(async move { server.accept().await.is_err() });
-
-        // The TLS handshake itself may succeed from the client's view; the server must drop it.
-        if let Ok(mut c) = connect(&addr.to_string(), &stranger, &server_id.fingerprint).await {
-            assert!(c.send(&Msg::Ping { seq: 1 }).await.is_err() || c.recv().await.is_err());
-        }
-        assert!(srv.await.unwrap());
+        let srv = tokio::spawn(async move { server.accept().await.map(|(_, t)| t) });
+        let _c = connect(&addr.to_string(), &stranger, &server_id.fingerprint).await.unwrap();
+        assert!(!srv.await.unwrap().unwrap());
     }
 
     #[tokio::test]
@@ -92,7 +91,7 @@ mod tests {
         let client_id = Identity::generate("watch-1").unwrap();
         let server = WifiServer::bind("127.0.0.1:0", &server_id, allow_only(client_id.fingerprint.clone())).await.unwrap();
         let addr = server.local_addr();
-        let acc = tokio::spawn(async move { server.accept().await.unwrap() });
+        let acc = tokio::spawn(async move { server.accept().await.unwrap().0 });
         let c = connect(&addr.to_string(), &client_id, &server_id.fingerprint).await.unwrap();
         (acc.await.unwrap(), c)
     }
@@ -138,7 +137,7 @@ mod tests {
     async fn hub_serves_requests_and_reports_absence() {
         let server_id = Identity::generate("wristkey-pc").unwrap();
         let client_id = Identity::generate("watch-1").unwrap();
-        let hub = LinkHub::start("127.0.0.1:0", &server_id, allow_only(client_id.fingerprint.clone())).await.unwrap();
+        let hub = LinkHub::start("127.0.0.1:0", &server_id, allow_only(client_id.fingerprint.clone()), Arc::new(Pairing::new()), Arc::new(|_: &str, _: &str| {})).await.unwrap();
         assert!(hub.request("x", &[1], std::time::Duration::from_millis(50)).await.is_none());
 
         let mut watch = connect(&hub.local_addr().to_string(), &client_id, &server_id.fingerprint).await.unwrap();
@@ -166,5 +165,86 @@ mod tests {
         let sig = hub.request("q", &[1], std::time::Duration::from_secs(2)).await.unwrap().unwrap();
         assert_eq!(sig, vec![4, 5]);
         w.await.unwrap();
+    }
+
+    // ---- pairing flow through the hub ----
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
+    struct Rig { hub: LinkHub, pairing: Arc<Pairing>, peers: Arc<StdMutex<Vec<(String, String)>>>, server_id: Identity, addr: String }
+
+    async fn rig() -> Rig {
+        let server_id = Identity::generate("wristkey-pc").unwrap();
+        let pairing = Arc::new(Pairing::new());
+        let peers: Arc<StdMutex<Vec<(String, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let p2 = peers.clone();
+        let p3 = peers.clone();
+        let allow: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(move |fp: &str| p2.lock().unwrap().iter().any(|(f, _)| f == fp));
+        let on_paired: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(move |fp: &str, n: &str| p3.lock().unwrap().push((fp.into(), n.into())));
+        let hub = LinkHub::start("127.0.0.1:0", &server_id, allow, pairing.clone(), on_paired).await.unwrap();
+        let addr = hub.local_addr().to_string();
+        Rig { hub, pairing, peers, server_id, addr }
+    }
+
+    async fn try_pair(r: &Rig, watch: &Identity, code: &str) -> Msg {
+        let (mut c, server_fp) = connect_unpinned(&r.addr, watch).await.unwrap();
+        let proof = proof_for(b'c', code, &watch.fingerprint, &server_fp);
+        c.send(&Msg::Pair { name: "My watch".into(), proof }).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), c.recv()).await.unwrap().unwrap_or(Msg::Pong { seq: 0 })
+    }
+
+    #[tokio::test]
+    async fn pairing_with_right_code_adds_peer_and_then_link_works() {
+        let r = rig().await;
+        let watch = Identity::generate("watch-1").unwrap();
+        let code = r.pairing.start(Duration::from_secs(30));
+        let Msg::PairResult { ok, proof, .. } = try_pair(&r, &watch, &code).await else { panic!() };
+        assert!(ok);
+        assert_eq!(proof, proof_for(b's', &code, &watch.fingerprint, &r.server_id.fingerprint));
+        assert_eq!(r.peers.lock().unwrap().len(), 1);
+        assert!(!r.pairing.active(), "window closes after success");
+
+        // reconnect as a paired device: becomes the live link
+        let mut c = connect(&r.addr, &watch, &r.server_id.fingerprint).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(r.hub.connected().await);
+        let hub_req = tokio::spawn({
+            let hub = std::sync::Arc::new(r.hub);
+            async move { hub.request("q1", &[1, 2, 3], Duration::from_secs(2)).await }
+        });
+        let Msg::Challenge { request_id, .. } = c.recv().await.unwrap() else { panic!() };
+        c.send(&Msg::Response { request_id, signature_b64: "AQID".into() }).await.unwrap();
+        assert_eq!(hub_req.await.unwrap().unwrap().unwrap(), vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn wrong_code_is_refused_and_does_not_pair() {
+        let r = rig().await;
+        let watch = Identity::generate("watch-1").unwrap();
+        r.pairing.start(Duration::from_secs(30));
+        let Msg::PairResult { ok, .. } = try_pair(&r, &watch, "000000x").await else { panic!() };
+        assert!(!ok);
+        assert!(r.peers.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unpaired_client_without_open_window_gets_nothing() {
+        let r = rig().await;
+        let watch = Identity::generate("watch-1").unwrap();
+        let (mut c, server_fp) = connect_unpinned(&r.addr, &watch).await.unwrap();
+        let _ = c.send(&Msg::Pair { name: "x".into(), proof: proof_for(b'c', "123456", &watch.fingerprint, &server_fp) }).await;
+        let res = tokio::time::timeout(Duration::from_secs(2), c.recv()).await;
+        assert!(!matches!(res, Ok(Ok(Msg::PairResult { ok: true, .. }))));
+        assert!(r.peers.lock().unwrap().is_empty());
+        assert!(!r.hub.connected().await);
+    }
+
+    #[test]
+    fn pairing_window_closes_after_too_many_wrong_codes() {
+        let p = Pairing::new();
+        let code = p.start(Duration::from_secs(30));
+        for _ in 0..5 { assert!(p.verify("c", "s", "bad").is_err()); }
+        assert!(!p.active());
+        assert!(p.verify("c", "s", &proof_for(b'c', &code, "c", "s")).is_err());
     }
 }
