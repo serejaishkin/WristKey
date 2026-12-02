@@ -156,4 +156,13 @@
     <string name="lan_err">Error: %1$s</string>
     <string name="lan_missing">Fill server, PC name and account</string>
     <string name="lan_server_not_running">Start the MSA server on this PC first, then link the watch.</string>
+    <string name="chip_wifi">Wi-Fi link</string>
+    <string name="wifi_searching">Looking for a PC on Wi-Fi…</string>
+    <string name="wifi_pick_pc">Choose your PC</string>
+    <string name="wifi_none_found">No PC found. Enable Wi-Fi server in WristKey on the PC.</string>
+    <string name="wifi_search_again">Search again</string>
+    <string name="wifi_pairing">Pairing…</string>
+    <string name="wifi_paired_ok">Paired with %1$s</string>
+    <string name="wifi_pair_failed">Failed: %1$s</string>
+    <string name="wifi_retry">Try again</string>
 </resources>

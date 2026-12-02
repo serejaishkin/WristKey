@@ -34,5 +34,10 @@ after repeated LogonUI crashes.
 3. `wristkey-net` tests (`cargo test -p wristkey-net`) cover TLS pinning, framing, stale-response handling, rate limit.
 
 
-### Peer trust (Wi-Fi/RFCOMM)
-`wifi_peers` empty (default) = any TLS client may connect, but nothing is unlocked without a valid ECDSA signature from the paired watch key, so no fingerprint pairing is needed; only the PC fingerprint (`wifi_fingerprint.txt`) is pinned on the watch. Fill `wifi_peers` to additionally restrict who can connect. Residual risk: a stranger on the LAN can occupy the single link slot (DoS only).
+### Wi-Fi (LAN) server — how it works now (Portal-style)
+- Default port **29170** (TCP for the link, UDP for discovery). Enable it in the PC app: *Wi-Fi (LAN) link* -> Enable (UAC; it starts without a service restart; disabling / changing the port needs one).
+- The server accepts only **paired** devices (mutual TLS, certificates pinned both ways, SHA-256 fingerprints). Unpaired clients may only try to pair, and only while a pairing window is open.
+- Pairing: PC app -> *Pair a new device* (UAC) shows a 6-digit code for 2 minutes (5 tries). Watch -> *Wi-Fi link* -> finds the PC by UDP broadcast -> type the code. The code is never sent: both sides send a SHA-256 over code + both certificate fingerprints, so a man in the middle cannot pair or be paired.
+- Paired devices are listed (and removable) in the PC app; stored in `wifi_peers.json` next to the PC certificate. `wifi_peers` in config.toml is still honoured as an extra list of fingerprints.
+- Unlock still needs the ECDSA signature of the BLE-paired watch key, over every link.
+- Files in the data dir: `wifi_config.json` (enabled, port; written by the service), `wifi_status.json` (published every second for the app), `wifi_peers.json`, `wifi_fingerprint.txt`.

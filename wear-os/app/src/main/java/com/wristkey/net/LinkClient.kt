@@ -89,22 +89,115 @@ object LinkClient {
         return handle
     }
 
+    private fun clientKeyManager(alias: String): X509KeyManager {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val chain = ks.getCertificateChain(alias) ?: throw IllegalStateException("no watch key")
+        val key = ks.getKey(alias, null) as PrivateKey
+        return object : X509KeyManager {
+            override fun getClientAliases(t: String?, i: Array<Principal>?) = arrayOf(alias)
+            override fun chooseClientAlias(t: Array<String>?, i: Array<Principal>?, s: Socket?) = alias
+            override fun getServerAliases(t: String?, i: Array<Principal>?): Array<String>? = null
+            override fun chooseServerAlias(t: String?, i: Array<Principal>?, s: Socket?): String? = null
+            override fun getCertificateChain(a: String?) = chain.map { it as X509Certificate }.toTypedArray()
+            override fun getPrivateKey(a: String?) = key
+        }
+    }
+
+    private fun sha256Hex(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+
+    private fun writeFrame(output: OutputStream, o: JSONObject) {
+        val body = o.toString().toByteArray(Charsets.UTF_8)
+        val frame = ByteArray(4 + body.size)
+        frame[0] = (body.size ushr 24).toByte(); frame[1] = (body.size ushr 16).toByte()
+        frame[2] = (body.size ushr 8).toByte(); frame[3] = body.size.toByte()
+        System.arraycopy(body, 0, frame, 4, body.size)
+        output.write(frame); output.flush()
+    }
+
+    private fun readFrame(din: DataInputStream): JSONObject {
+        val len = din.readInt()
+        if (len < 0 || len > MAX_FRAME) throw java.io.IOException("bad frame length $len")
+        val buf = ByteArray(len); din.readFully(buf)
+        return JSONObject(String(buf, Charsets.UTF_8))
+    }
+
+    /** Hash both sides send during pairing; mirrors `proof_for` in desktop/crates/net/src/pairing.rs. */
+    fun proofFor(role: Char, code: String, clientFp: String, serverFp: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update("wristkey-pair-v1".toByteArray(Charsets.UTF_8))
+        md.update(byteArrayOf(role.code.toByte()))
+        for (f in listOf(code, clientFp, serverFp)) {
+            val b = f.toByteArray(Charsets.UTF_8)
+            md.update(byteArrayOf((b.size ushr 24).toByte(), (b.size ushr 16).toByte(), (b.size ushr 8).toByte(), b.size.toByte()))
+            md.update(b)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    data class Pc(val host: String, val port: Int, val name: String)
+
+    /** Broadcast a probe and collect PCs that answer within [timeoutMs] (see net/src/discovery.rs). */
+    fun discover(udpPort: Int = 29170, timeoutMs: Int = 2000): List<Pc> {
+        val found = LinkedHashMap<String, Pc>()
+        java.net.DatagramSocket().use { s ->
+            s.broadcast = true; s.soTimeout = 400
+            val req = "WRISTKEY-DISCOVER?".toByteArray(Charsets.UTF_8)
+            s.send(java.net.DatagramPacket(req, req.size, java.net.InetAddress.getByName("255.255.255.255"), udpPort))
+            val end = System.currentTimeMillis() + timeoutMs
+            val buf = ByteArray(128)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val p = java.net.DatagramPacket(buf, buf.size); s.receive(p)
+                    val text = String(p.data, 0, p.length, Charsets.UTF_8)
+                    if (!text.startsWith("WRISTKEY-PC ")) continue
+                    val rest = text.removePrefix("WRISTKEY-PC ")
+                    val port = rest.substringBefore(' ').toIntOrNull() ?: continue
+                    val host = p.address.hostAddress ?: continue
+                    found[host] = Pc(host, port, rest.substringAfter(' ', ""))
+                } catch (_: java.net.SocketTimeoutException) { }
+            }
+        }
+        return found.values.toList()
+    }
+
+    /**
+     * Join a PC with the code it shows. Returns the PC certificate fingerprint to pin afterwards.
+     * The code itself never leaves the watch: both sides send a hash bound to both certificates.
+     */
+    fun pair(host: String, port: Int, alias: String, code: String, name: String): String {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val clientFp = sha256Hex((ks.getCertificate(alias) as X509Certificate).encoded)
+        var serverFp = ""
+        val tm = object : X509ExtendedTrustManager() {
+            private fun seen(c: Array<X509Certificate>) { serverFp = sha256Hex(c[0].encoded) } // authenticated by the proof below
+            override fun checkServerTrusted(c: Array<X509Certificate>, a: String?) = seen(c)
+            override fun checkServerTrusted(c: Array<X509Certificate>, a: String?, s: Socket?) = seen(c)
+            override fun checkServerTrusted(c: Array<X509Certificate>, a: String?, e: javax.net.ssl.SSLEngine?) = seen(c)
+            override fun checkClientTrusted(c: Array<X509Certificate>, a: String?) = throw java.security.cert.CertificateException()
+            override fun checkClientTrusted(c: Array<X509Certificate>, a: String?, s: Socket?) = throw java.security.cert.CertificateException()
+            override fun checkClientTrusted(c: Array<X509Certificate>, a: String?, e: javax.net.ssl.SSLEngine?) = throw java.security.cert.CertificateException()
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val ctx = SSLContext.getInstance("TLS").apply { init(arrayOf(clientKeyManager(alias)), arrayOf(tm), SecureRandom()) }
+        val plain = Socket().apply { connect(InetSocketAddress(host, port), 5000); soTimeout = 15000 }
+        val ssl = ctx.socketFactory.createSocket(plain, host, port, true) as javax.net.ssl.SSLSocket
+        ssl.use {
+            it.startHandshake()
+            writeFrame(it.outputStream, JSONObject().put("type", "pair").put("name", name).put("proof", proofFor('c', code, clientFp, serverFp)))
+            val msg = readFrame(DataInputStream(it.inputStream))
+            if (msg.optString("type") != "pair_result") throw java.io.IOException("unexpected reply")
+            if (!msg.optBoolean("ok")) throw java.io.IOException(msg.optString("reason", "refused"))
+            if (msg.optString("proof") != proofFor('s', code, clientFp, serverFp)) throw java.io.IOException("the PC did not prove it knows the code")
+        }
+        return serverFp
+    }
+
     private data class Opened(val sock: java.io.Closeable, val input: InputStream, val output: OutputStream, val label: String)
 
     @SuppressLint("MissingPermission")
     private fun open(target: Target, alias: String): Opened = when (target) {
         is Target.Wifi -> {
-            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            val chain = ks.getCertificateChain(alias) ?: throw IllegalStateException("no watch key")
-            val key = ks.getKey(alias, null) as PrivateKey
-            val km = object : X509KeyManager {
-                override fun getClientAliases(t: String?, i: Array<Principal>?) = arrayOf(alias)
-                override fun chooseClientAlias(t: Array<String>?, i: Array<Principal>?, s: Socket?) = alias
-                override fun getServerAliases(t: String?, i: Array<Principal>?): Array<String>? = null
-                override fun chooseServerAlias(t: String?, i: Array<Principal>?, s: Socket?): String? = null
-                override fun getCertificateChain(a: String?) = chain.map { it as X509Certificate }.toTypedArray()
-                override fun getPrivateKey(a: String?) = key
-            }
+            val km = clientKeyManager(alias)
             val want = target.pcFingerprintHex.lowercase()
             val tm = object : X509ExtendedTrustManager() {
                 private fun check(c: Array<X509Certificate>) {
@@ -138,19 +231,9 @@ object LinkClient {
     private fun serve(input: InputStream, output: OutputStream, listener: Listener) {
         val din = DataInputStream(input)
         val lock = Any()
-        fun send(o: JSONObject) {
-            val body = o.toString().toByteArray(Charsets.UTF_8)
-            val frame = ByteArray(4 + body.size)
-            frame[0] = (body.size ushr 24).toByte(); frame[1] = (body.size ushr 16).toByte()
-            frame[2] = (body.size ushr 8).toByte(); frame[3] = body.size.toByte()
-            System.arraycopy(body, 0, frame, 4, body.size)
-            synchronized(lock) { output.write(frame); output.flush() }
-        }
+        fun send(o: JSONObject) { synchronized(lock) { writeFrame(output, o) } }
         while (true) {
-            val len = din.readInt()
-            if (len < 0 || len > MAX_FRAME) throw java.io.IOException("bad frame length $len")
-            val buf = ByteArray(len); din.readFully(buf)
-            val msg = JSONObject(String(buf, Charsets.UTF_8))
+            val msg = readFrame(din)
             when (msg.optString("type")) {
                 "challenge" -> {
                     val id = msg.getString("request_id")
