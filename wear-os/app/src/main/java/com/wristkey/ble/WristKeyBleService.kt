@@ -115,7 +115,7 @@ class WristKeyBleService : Service() {
         val alias = "WristKeyECDSA"
         val host = prefs.getString("link_wifi_host", null); val fp = prefs.getString("link_pc_fp", null)
         if (!host.isNullOrBlank() && !fp.isNullOrBlank())
-            wifiLink = LinkClient.start(LinkClient.Target.Wifi(host, prefs.getInt("link_wifi_port", 47653), fp), alias, linkListener)
+            wifiLink = LinkClient.start(LinkClient.Target.Wifi(host, prefs.getInt("link_wifi_port", 29170), fp), alias, linkListener)
         val bt = prefs.getString("link_rfcomm_addr", null)
         if (!bt.isNullOrBlank()) rfcommLink = LinkClient.start(LinkClient.Target.Rfcomm(bt), alias, linkListener)
     }
@@ -176,10 +176,16 @@ class WristKeyBleService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // adb shell am startservice -n com.wristkey/.ble.WristKeyBleService -a com.wristkey.CONFIGURE_LINKS \
-        //   --es wifi_host 192.168.1.10 --ei wifi_port 47653 --es pc_fp <hex> --es rfcomm_addr AA:BB:..
+        //   --es wifi_host 192.168.1.10 --ei wifi_port 29170 --es pc_fp <hex> --es rfcomm_addr AA:BB:..
         if (intent?.action == "com.wristkey.CONFIGURE_LINKS") {
-            configureLinks(intent.getStringExtra("wifi_host"), intent.getIntExtra("wifi_port", 47653),
-                intent.getStringExtra("pc_fp"), intent.getStringExtra("rfcomm_addr"))
+            // Only the keys present are changed, so Wi-Fi and Bluetooth can be set up independently.
+            val e = prefs.edit()
+            if (intent.hasExtra("wifi_host")) e.putString("link_wifi_host", intent.getStringExtra("wifi_host"))
+            if (intent.hasExtra("wifi_port")) e.putInt("link_wifi_port", intent.getIntExtra("wifi_port", 29170))
+            if (intent.hasExtra("pc_fp")) e.putString("link_pc_fp", intent.getStringExtra("pc_fp"))
+            if (intent.hasExtra("rfcomm_addr")) e.putString("link_rfcomm_addr", intent.getStringExtra("rfcomm_addr"))
+            e.apply()
+            startLinks()
         }
         wakeLock?.let { if (!it.isHeld) it.acquire(10 * 60 * 1000L) }
         if (gattServer == null) startGattServer()

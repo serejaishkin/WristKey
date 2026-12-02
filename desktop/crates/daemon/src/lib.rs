@@ -118,7 +118,7 @@ static RFCOMM: std::sync::OnceLock<std::sync::Arc<wristkey_net::LinkHub>> = std:
 mod rfcomm_win;
 
 async fn start_rfcomm(config: &wristkey_core::Config) {
-    if !config.rfcomm_enabled || RFCOMM.get().is_some() { return; }
+    if !load_wifi_settings(config).rfcomm || RFCOMM.get().is_some() { return; }
     #[cfg(all(windows, feature = "rfcomm"))]
     {
         let hub = std::sync::Arc::new(wristkey_net::LinkHub::new());
@@ -128,7 +128,7 @@ async fn start_rfcomm(config: &wristkey_core::Config) {
         }
     }
     #[cfg(not(all(windows, feature = "rfcomm")))]
-    warn!("rfcomm_enabled is set but this build has no RFCOMM support (build with --features rfcomm on Windows)");
+    warn!("Bluetooth link requested but this build has no RFCOMM support (build the daemon with --features rfcomm on Windows)");
 }
 
 /// Everything the pipe/UI needs about the Wi-Fi server.
@@ -148,6 +148,17 @@ fn local_ip() -> Option<String> {
 }
 
 fn wifi_status_json() -> serde_json::Value {
+    let mut v = wifi_status_base();
+    let cfg = wristkey_core::Config::default();
+    v["rfcomm"] = serde_json::json!({
+        "compiled": cfg!(all(windows, feature = "rfcomm")),
+        "enabled": load_wifi_settings(&cfg).rfcomm,
+        "running": RFCOMM.get().is_some(),
+    });
+    v
+}
+
+fn wifi_status_base() -> serde_json::Value {
     let Some(c) = WIFI_CTX.get() else { return serde_json::json!({"status":"success","enabled":false,"configured": wifi_settings_file().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<WifiSettings>(&b).ok()).map(|w| w.enabled).unwrap_or(false)}) };
     serde_json::json!({
         "status": "success", "enabled": true, "port": c.port, "fingerprint": c.fingerprint,
@@ -157,7 +168,8 @@ fn wifi_status_json() -> serde_json::Value {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-struct WifiSettings { enabled: bool, port: u16 }
+struct WifiSettings { enabled: bool, port: u16, #[serde(default = "yes")] rfcomm: bool }
+fn yes() -> bool { true }
 
 fn wifi_settings_file() -> Option<std::path::PathBuf> {
     wristkey_core::session_audit::SessionFiles::default_dir().map(|f| f.dir().join("wifi_config.json"))
@@ -168,7 +180,7 @@ fn load_wifi_settings(config: &wristkey_core::Config) -> WifiSettings {
     wifi_settings_file()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(WifiSettings { enabled: config.wifi_enabled, port: config.wifi_port })
+        .unwrap_or(WifiSettings { enabled: config.wifi_enabled, port: config.wifi_port, rfcomm: true })
 }
 
 /// Publish Wi-Fi state for the app (the app cannot use the admin-only pipe; see get_session_status).
@@ -213,7 +225,6 @@ async fn start_wifi(config: &wristkey_core::Config) {
             let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WristKey PC".into());
             let udp = format!("0.0.0.0:{}", settings.port);
             tokio::spawn(async move { if let Err(e) = wristkey_net::discovery::serve(&udp, settings.port, host).await { warn!("wifi discovery stopped: {}", e); } });
-            tokio::spawn(async { loop { publish_wifi_status(); tokio::time::sleep(Duration::from_secs(1)).await; } });
         }
         Err(e) => warn!("wifi: could not start on {}: {}", bind, e),
     }
@@ -327,6 +338,7 @@ impl Daemon {
         if let Err(e) = self.session.dedupe_devices().await { warn!("duplicate cleanup failed: {}", e); }
         let mut ticker = interval(Duration::from_secs(2));
         if let Ok(cfg) = self.session.load_config().await { start_wifi(&cfg).await; start_rfcomm(&cfg).await; }
+        tokio::spawn(async { loop { publish_wifi_status(); tokio::time::sleep(Duration::from_secs(1)).await; } });
 
         #[cfg(windows)]
         let _pipe_handle = {
@@ -888,13 +900,27 @@ mod pipe_server {
                 snapshot_json(&h.snapshot())
             }
             "wifi_status" => wifi_status_json(),
+            "rfcomm_configure" => {
+                let on = request.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let cur = load_wifi_settings(&config);
+                if let Some(p) = wifi_settings_file() {
+                    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+                    let _ = std::fs::write(p, serde_json::to_vec(&WifiSettings { rfcomm: on, ..cur }).unwrap_or_default());
+                }
+                audit("rfcomm_configure", &format!("enabled={}", on));
+                start_rfcomm(&config).await; // disabling applies after a service restart
+                publish_wifi_status();
+                let mut v = wifi_status_json();
+                v["restart_required"] = serde_json::json!(!on && RFCOMM.get().is_some());
+                v
+            }
             "wifi_configure" => {
                 let enabled = request.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                 let port = request.get("port").and_then(|v| v.as_u64()).filter(|p| (1024..=65535).contains(p)).map(|p| p as u16)
                     .unwrap_or_else(|| load_wifi_settings(&config).port);
                 if let Some(p) = wifi_settings_file() {
                     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-                    let _ = std::fs::write(p, serde_json::to_vec(&WifiSettings { enabled, port }).unwrap_or_default());
+                    let _ = std::fs::write(p, serde_json::to_vec(&WifiSettings { enabled, port, rfcomm: load_wifi_settings(&config).rfcomm }).unwrap_or_default());
                 }
                 audit("wifi_configure", &format!("enabled={} port={}", enabled, port));
                 start_wifi(&config).await; // starts now when newly enabled; disabling/port change apply after a service restart

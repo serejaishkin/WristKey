@@ -184,5 +184,10 @@
   "wifi_pair_stop": "Cancel",
   "wifi_peers": "Paired devices",
   "wifi_no_peers": "No paired devices yet.",
-  "wifi_remove": "Remove"
+  "wifi_remove": "Remove",
+  "bt_title": "Bluetooth link",
+  "bt_desc": "The watch connects to this PC over Bluetooth classic (RFCOMM). Pair the watch with this PC in Windows Bluetooth settings first, then pick this PC on the watch (Bluetooth link).",
+  "bt_label": "Bluetooth server",
+  "bt_not_built": "Not included in this build",
+  "bt_starting": "Enabled — starting…"
 }

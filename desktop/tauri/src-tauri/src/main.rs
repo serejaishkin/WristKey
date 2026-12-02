@@ -145,7 +145,7 @@ fn find_credential_provider_dll(app: &tauri::AppHandle) -> Option<std::path::Pat
 /// elevated (`--wifi-admin <pair_start|pair_stop|remove <fingerprint>|enable [port]|disable>`).
 #[cfg(target_os="windows")]
 #[tauri::command] async fn wifi_admin(action:String,arg:Option<String>)->Result<String,String>{
-    if !matches!(action.as_str(),"pair_start"|"pair_stop"|"remove"|"enable"|"disable") {return Err("unknown action".into());}
+    if !matches!(action.as_str(),"pair_start"|"pair_stop"|"remove"|"enable"|"disable"|"bt_enable"|"bt_disable") {return Err("unknown action".into());}
     let mut args:Vec<String>=vec!["--wifi-admin".into(),action];
     if let Some(a)=arg { if !a.chars().all(|c|c.is_ascii_alphanumeric()) {return Err("bad argument".into());} args.push(a); }
     let refs:Vec<&str>=args.iter().map(|s|s.as_str()).collect();
@@ -338,6 +338,8 @@ async fn main() {
                 ("remove", Some(fp)) => serde_json::json!({"action":"wifi_peer_remove","fingerprint":fp}),
                 ("enable", port) => serde_json::json!({"action":"wifi_configure","enabled":true,"port":port.and_then(|p|p.parse::<u64>().ok())}),
                 ("disable", _) => serde_json::json!({"action":"wifi_configure","enabled":false}),
+                ("bt_enable", _) => serde_json::json!({"action":"rfcomm_configure","enabled":true}),
+                ("bt_disable", _) => serde_json::json!({"action":"rfcomm_configure","enabled":false}),
                 _ => { WindowsSecurity::report_elevated_result(title, false, "bad arguments"); std::process::exit(2); }
             };
             let outcome = (|| -> Result<serde_json::Value, String> {

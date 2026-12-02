@@ -16,7 +16,7 @@ we keep our signed challenge on every link.**
 
 ## Steps
 1. [x] License switch, NOTICE, `core/src/transport.rs` (framing + message set + tests).
-2. [~] Daemon: Wi-Fi tried first in `try_do_ble_unlock`, falls back to BLE (`WIFI` hub, `start_wifi`; Config `wifi_enabled`, `wifi_port`=47653, `wifi_peers`). UNBUILT on Windows. TODO: per-link audit, RFCOMM in the same slot.
+2. [~] Daemon: Wi-Fi tried first in `try_do_ble_unlock`, falls back to BLE (`WIFI` hub, `start_wifi`; Config `wifi_enabled`, `wifi_port`=29170, `wifi_peers`). UNBUILT on Windows. TODO: per-link audit, RFCOMM in the same slot.
 3. [~] Wi-Fi: `wristkey-net` crate DONE (self-signed certs, fingerprint pinning both ways, framed mTLS link, rate limiter; 4 tests pass on Linux). TODO: mDNS announce, pairing handshake that exchanges fingerprints, wiring into the daemon hub.
 4. [~] RFCOMM server: `daemon/src/rfcomm_win.rs`, behind cargo feature `rfcomm` (default off) + Config `rfcomm_enabled`; bridges WinRT streams to `LinkHub::offer`. Service UUID `b7a3f0d2-5c1e-4c8a-9f3b-77a1c2d4e6f8` (`transport::RFCOMM_SERVICE_UUID`). UNBUILT: build with `cargo build -p wristkey-daemon --features rfcomm` on Windows, expect compile fixes.
 5. [~] Watch app: `wear-os/.../net/LinkClient.kt` (mTLS pinned Wi-Fi + RFCOMM, framing, backoff) wired into `WristKeyBleService` (`configureLinks`, `activeLinkReply`; challenges over a link reuse the on-wrist/motion/tap gating). Configured via intent `com.wristkey.CONFIGURE_LINKS` (extras `wifi_host`, `wifi_port`, `pc_fp`, `rfcomm_addr`); no UI yet. UNBUILT. The watch's TLS client cert is the AndroidKeyStore cert of `WristKeyECDSA`; its SHA-256 (hex of cert DER) must be added to the PC's `wifi_peers`.
@@ -41,3 +41,10 @@ after repeated LogonUI crashes.
 - Paired devices are listed (and removable) in the PC app; stored in `wifi_peers.json` next to the PC certificate. `wifi_peers` in config.toml is still honoured as an extra list of fingerprints.
 - Unlock still needs the ECDSA signature of the BLE-paired watch key, over every link.
 - Files in the data dir: `wifi_config.json` (enabled, port; written by the service), `wifi_status.json` (published every second for the app), `wifi_peers.json`, `wifi_fingerprint.txt`.
+
+### Bluetooth (RFCOMM) link — how it works now
+- Daemon builds with feature `rfcomm` **by default** (Windows only); the PC app has a *Bluetooth link* switch (UAC; enabled by default; turning it off needs a service restart).
+- The PC advertises the RFCOMM service `b7a3f0d2-5c1e-4c8a-9f3b-77a1c2d4e6f8` and accepts only devices paired with Windows (encrypted + authenticated socket).
+- Watch: main screen -> *Bluetooth link* -> pick the PC among paired devices. Pair watch and PC in the OS Bluetooth settings first.
+- Frames, challenge/response and signature checks are identical to Wi-Fi; unlock needs the ECDSA signature of the BLE-paired watch key on every link. Link order on the PC: Wi-Fi, Bluetooth RFCOMM, then BLE.
+- UNBUILT: `daemon/src/rfcomm_win.rs` was written without a Windows toolchain; if the daemon fails to build, send the compiler output (workaround: `cargo build --no-default-features`).

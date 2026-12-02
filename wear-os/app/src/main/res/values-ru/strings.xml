@@ -132,4 +132,17 @@
     <string name="bluetooth_permissions_required">Требуются разрешения Bluetooth</string>
 
     <!-- Settings: LAN server -->
+    <string name="chip_bt">Bluetooth-связь</string>
+    <string name="bt_pick_pc">Выберите ваш ПК (сопряжённые устройства)</string>
+    <string name="bt_none">Нет сопряжённых устройств. Сначала сопрягите часы с ПК в настройках Bluetooth.</string>
+    <string name="bt_disable">Выключить Bluetooth-связь</string>
+    <string name="chip_wifi">Wi-Fi-связь</string>
+    <string name="wifi_searching">Ищу ПК в Wi-Fi…</string>
+    <string name="wifi_pick_pc">Выберите ПК</string>
+    <string name="wifi_none_found">ПК не найден. Включите Wi-Fi сервер в WristKey на ПК.</string>
+    <string name="wifi_search_again">Искать снова</string>
+    <string name="wifi_pairing">Сопряжение…</string>
+    <string name="wifi_paired_ok">Сопряжено: %1$s</string>
+    <string name="wifi_pair_failed">Ошибка: %1$s</string>
+    <string name="wifi_retry">Повторить</string>
 </resources>

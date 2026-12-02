@@ -236,6 +236,14 @@ class MainActivity : ComponentActivity() {
                     }
                     item {
                         Chip(
+                            label = { Text(getString(R.string.chip_bt)) },
+                            onClick = { startActivity(Intent(this@MainActivity, com.wristkey.ui.BluetoothLinkActivity::class.java)) },
+                            colors = ChipDefaults.secondaryChipColors(),
+                            modifier = Modifier.fillMaxWidth(0.82f)
+                        )
+                    }
+                    item {
+                        Chip(
                             label = { Text(getString(R.string.chip_wifi)) },
                             onClick = { startActivity(Intent(this@MainActivity, com.wristkey.ui.WifiPairActivity::class.java)) },
                             colors = ChipDefaults.secondaryChipColors(),

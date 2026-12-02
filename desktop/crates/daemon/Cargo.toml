@@ -10,7 +10,7 @@ path = "src/lib.rs"
 
 [features]
 rfcomm = ["dep:windows-rfcomm"]
-default = []
+default = ["rfcomm"]
 tray = ["dep:tray-icon", "dep:winit"]
 
 [dependencies]

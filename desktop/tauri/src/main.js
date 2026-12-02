@@ -316,6 +316,12 @@ async function refreshWifi() {
     const st = document.getElementById('wifiState'); if (!st) return;
     let v; try { v = await invoke('get_wifi_status'); } catch (e) { return; }
     wifiLast = v;
+    const bt = (v && v.rfcomm) || {};
+    const btState = document.getElementById('btState');
+    if (btState) {
+        btState.textContent = !bt.compiled ? t('bt_not_built') : (bt.running ? t('wifi_running') : (bt.enabled ? t('bt_starting') : t('wifi_off')));
+        const bb = document.getElementById('btToggleBtn'); bb.textContent = bt.enabled ? t('wifi_disable') : t('wifi_enable_btn'); bb.disabled = !bt.compiled;
+    }
     const on = v && v.enabled && v.fresh;
     st.textContent = on ? t('wifi_running') : (v && v.configured ? t('wifi_restart_needed') : t('wifi_off'));
     const btn = document.getElementById('wifiToggleBtn'); btn.textContent = (v && (v.enabled || v.configured)) ? t('wifi_disable') : t('wifi_enable_btn');
@@ -377,6 +383,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const svcUninstallBtn = document.getElementById('svcUninstallBtn'); if (svcUninstallBtn) svcUninstallBtn.addEventListener('click', uninstallService);
     document.getElementById('cpFixBtn')?.addEventListener('click', fixSigninTiles);
     document.getElementById('wifiToggleBtn')?.addEventListener('click', () => { const v = wifiLast || {}; wifiAdmin((v.enabled || v.configured) ? 'disable' : 'enable'); });
+    document.getElementById('btToggleBtn')?.addEventListener('click', () => { const b = (wifiLast && wifiLast.rfcomm) || {}; wifiAdmin(b.enabled ? 'bt_disable' : 'bt_enable'); });
     document.getElementById('wifiPairBtn')?.addEventListener('click', () => wifiAdmin('pair_start'));
     document.getElementById('wifiPairStopBtn')?.addEventListener('click', () => wifiAdmin('pair_stop'));
     refreshWifi(); setInterval(refreshWifi, 2000);

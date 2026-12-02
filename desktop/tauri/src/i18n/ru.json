@@ -183,5 +183,10 @@
   "wifi_pair_stop": "Отмена",
   "wifi_peers": "Сопряжённые устройства",
   "wifi_no_peers": "Пока нет сопряжённых устройств.",
-  "wifi_remove": "Удалить"
+  "wifi_remove": "Удалить",
+  "bt_title": "Связь по Bluetooth",
+  "bt_desc": "Часы подключаются к этому ПК по Bluetooth classic (RFCOMM). Сначала сопрягите часы с ПК в настройках Bluetooth Windows, потом выберите этот ПК на часах (Bluetooth link).",
+  "bt_label": "Bluetooth сервер",
+  "bt_not_built": "Нет в этой сборке",
+  "bt_starting": "Включено — запускается…"
 }
