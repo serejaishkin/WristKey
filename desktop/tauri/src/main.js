@@ -206,6 +206,8 @@ async function loadMsaConfig() {
         document.getElementById('msaServerUrlInput').value = msa.msa_server_url || '';
         document.getElementById('msaTokenInput').value = msa.msa_token || '';
         document.getElementById('msaAccountInput').value = msa.msa_account || '';
+        // Old MSA relay is superseded by the Wi-Fi link: show it only when already configured.
+        const sec = document.getElementById('msaSection'); if (sec) sec.style.display = (msa.msa_server_url || msa.linked) ? '' : 'none';
     } catch (e) { console.error('loadMsaConfig failed:', e); }
 }
 

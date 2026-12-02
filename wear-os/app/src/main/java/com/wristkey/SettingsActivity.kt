@@ -159,7 +159,8 @@ fun MainSettingsScreen(
                 )
             }
 
-            item {
+            // Old MSA relay ("LAN server"): superseded by the Wi-Fi link; only shown if already set up.
+            if (settings.lanWristkeyId != null) item {
                 val lanRegistered = settings.lanWristkeyId != null
                 Chip(
                     label = { Text(stringResource(R.string.settings_lan_server)) },
