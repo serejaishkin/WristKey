@@ -96,7 +96,6 @@ use wristkey_core::{
     SessionManager, PlatformSecurity, Response,
     Result, WristKeyError, RssiSmoother, CryptoEngine,
 };
-use wristkey_core::MsaClient;
 use wristkey_ble::{BleAdapter, Connection, PeripheralInfo};
 
 const SERVICE_UUID: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
@@ -791,58 +790,6 @@ mod pipe_server {
             .unwrap_or_else(|| std::path::PathBuf::from("."))
     }
 
-    /// Effective MSA settings for one request: fields present in the request
-    /// win, anything missing or empty falls back to the stored config.
-    fn msa_settings(request: &serde_json::Value, config: &wristkey_core::Config) -> (String, String, String) {
-        let pick = |key: &str| -> String {
-            request.get(key).and_then(|v| v.as_str()).map(|s| s.trim()).unwrap_or("").to_owned()
-        };
-        let pick_or = |key: &str, fallback: &str| -> String {
-            let v = pick(key);
-            if v.is_empty() { fallback.to_owned() } else { v }
-        };
-        let account = pick_or("msa_account", &config.msa_account);
-        // Windows login names arrive as DOMAIN\user; the server stores the bare
-        // account, so send the part after the last separator.
-        let account = match account.rsplit_once('\\') {
-            Some((_, user)) if !user.is_empty() => user.to_owned(),
-            _ => account,
-        };
-        (
-            pick_or("server_url", &config.msa_server_url),
-            pick_or("token", &config.msa_token),
-            account,
-        )
-    }
-
-    /// Resolve this PC's MSA binding over HTTP (LAN mode, no Bluetooth).
-    ///
-    /// A PC without BLE never learns the `wristkey_id` the server minted at
-    /// register time, so it looks its own binding up by the MSA account it
-    /// authenticates with. A 401 means the stored token is wrong for the
-    /// server's lan mode.
-    async fn msa_status(request: &serde_json::Value, config: &wristkey_core::Config) -> serde_json::Value {
-        let (server_url, token, account) = msa_settings(request, config);
-
-        if server_url.is_empty() {
-            return serde_json::json!({"status":"error","message":"msa server url is not configured (set msa_server_url)"});
-        }
-        if account.is_empty() {
-            return serde_json::json!({"status":"error","message":"msa account is not configured (set msa_account)"});
-        }
-
-        let client = MsaClient::new(server_url, Some(token).filter(|t| !t.is_empty()));
-        let bindings = match client.bindings_for_account(&account).await {
-            Ok(b) => b,
-            Err(e) => return serde_json::json!({"status":"error","message": e.to_string()}),
-        };
-        match bindings.into_iter().next() {
-            // No binding yet is a normal state: the watch has not registered.
-            None => serde_json::json!({"status":"success","linked":false,"msa_account":account}),
-            Some(b) => serde_json::json!({"status":"success","linked":true,"binding":b}),
-        }
-    }
-
     async fn handle_client(mut server: tokio::net::windows::named_pipe::NamedPipeServer, session: Arc<SessionManager>, ble: Arc<dyn BleAdapter>, conn_mgr: Arc<ConnectionManager>) {
         let mut reader = BufReader::new(&mut server);
         let mut line = String::new();
@@ -868,11 +815,7 @@ mod pipe_server {
                 if password.is_empty() {
                     serde_json::json!({"status":"error","message":"empty password"})
                 } else {
-                    // Paired watch first; a PC with no Bluetooth uses the LAN binding.
-                    let result = match set_stored_password(session.clone(), password).await {
-                        Ok(()) => Ok(()),
-                        Err(e) => set_stored_password_lan(session.clone(), &request, &config).await.map_err(|_| e),
-                    };
+                    let result = set_stored_password(session.clone(), password).await;
                     // Best-effort: the Tauri app sends the interactive user's
                     // own account (it runs as them, unlike this service), so
                     // the credential provider can later pick the matching
@@ -1038,12 +981,8 @@ mod pipe_server {
                     .ok()
                     .and_then(|devices| devices.first().map(|d| d.windows_password.is_some()))
                     .unwrap_or(false);
-                let linked = msa_settings(&request, &config).0 != "";
-                let configured = paired || (linked && msa_status(&request, &config).await
-                    .get("linked").and_then(|v| v.as_bool()).unwrap_or(false));
-                serde_json::json!({"status":"success","configured":configured})
+                serde_json::json!({"status":"success","configured":paired})
             }
-            "msa_status" => msa_status(&request, &config).await,
             _ => serde_json::json!({"status":"error","message":"unknown action"}),
         };
         let _ = reader.get_mut().write_all(format!("{}\n", response).as_bytes()).await;
@@ -1064,11 +1003,9 @@ mod pipe_server {
 
     async fn do_ble_unlock(session: Arc<SessionManager>, ble: Arc<dyn BleAdapter>, conn_mgr: Arc<ConnectionManager>, config: wristkey_core::Config, token: Option<i64>, force_tap: bool) -> Result<String> {
         let devices = session.list_paired_devices().await?;
-        // No BLE watch paired: fall back to the LAN binding if one is configured.
-        // Otherwise the credential provider has no way to unlock this PC.
         let device = match devices.first() {
             Some(d) => d,
-            None => return unlock_via_lan(&session, &config).await,
+            None => return Err(WristKeyError::Session("no paired devices".into())),
         };
         let encrypted_password = device.windows_password.clone()
             .ok_or_else(|| WristKeyError::Session("windows password not configured; use set_password first".into()))?;
@@ -1149,145 +1086,9 @@ mod pipe_server {
         unprotect_password(&encrypted)
     }
 
-    /// Unlock for a PC without Bluetooth: resolve the binding by MSA account,
-    /// then require the watch to prove it is live and present right now
-    /// before handing over the stored Windows password.
-    ///
-    /// Earlier versions handed the password over as soon as a binding was
-    /// found, which only proved the watch had registered with the server at
-    /// *some* point in the past -- not that it was present, or even still
-    /// owned by the same person, at unlock time. This now mirrors the BLE
-    /// path: the server relays a fresh nonce to the watch, the watch signs
-    /// it (gated by the same on-watch presence confirmation the BLE flow
-    /// uses), and the signature is verified here, locally, against the
-    /// binding's own public key -- not just trusted because the server says
-    /// it checked. A watch app that hasn't been updated to answer
-    /// `/unlock/.../pending` will simply time out here (fail closed) rather
-    /// than silently unlock.
-    async fn unlock_via_lan(session: &Arc<SessionManager>, config: &wristkey_core::Config) -> Result<String> {
-        let (server_url, token, account) = msa_settings(&serde_json::json!({}), config);
-        if server_url.is_empty() {
-            return Err(WristKeyError::Session("no paired devices and no MSA server configured".into()));
-        }
-        if account.is_empty() {
-            return Err(WristKeyError::Session("no paired devices and no MSA account configured".into()));
-        }
-        let client = MsaClient::new(server_url, Some(token).filter(|t| !t.is_empty()));
-        let binding = client.resolve_own_binding(&account).await
-            .map_err(|e| WristKeyError::Session(format!("msa resolve failed: {}", e)))?
-            .ok_or_else(|| WristKeyError::Session("msa server has no binding for this account; register on the watch first".into()))?;
-        info!("LAN unlock: requesting live presence confirmation from {} ({})", binding.wristkey_id, binding.msa_account);
-
-        let challenge = client.request_unlock_challenge(&binding.wristkey_id).await
-            .map_err(|e| WristKeyError::Session(format!("msa unlock challenge failed: {}", e)))?;
-        let wait = Duration::from_secs(config.challenge_timeout_sec.max(5));
-        let result = client.poll_unlock_result(&binding.wristkey_id, &challenge.nonce_b64, wait).await
-            .map_err(|e| WristKeyError::Session(format!("msa unlock poll failed: {}", e)))?
-            .ok_or_else(|| WristKeyError::Session(
-                "watch did not confirm presence in time (make sure it's reachable and its app supports live LAN unlock)".into()
-            ))?;
-        if !result.user_present {
-            return Err(WristKeyError::Protocol("user presence required".into()));
-        }
-        let pubkey = base64_decode(&binding.watch_pubkey_b64)
-            .ok_or_else(|| WristKeyError::Session("binding has an invalid public key".into()))?;
-        let signature = base64_decode(&result.signature_b64)
-            .ok_or_else(|| WristKeyError::Session("unlock result has an invalid signature encoding".into()))?;
-        let nonce = base64_decode(&challenge.nonce_b64)
-            .ok_or_else(|| WristKeyError::Session("unlock challenge has an invalid nonce encoding".into()))?;
-        wristkey_core::EcdsaP256Crypto
-            .verify(&pubkey, &wristkey_core::msa::unlock_message(&nonce), &signature)
-            .await?;
-        info!("LAN unlock verified for {}", binding.wristkey_id);
-
-        let encrypted = session.get_lan_device_password(&binding).await?
-            .ok_or_else(|| WristKeyError::Session("windows password not configured; use set_password first".into()))?;
-        unprotect_password(&encrypted)
-    }
-
-    fn base64_decode(s: &str) -> Option<Vec<u8>> {
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-        STANDARD.decode(s).ok()
-    }
-
-    async fn set_stored_password_lan(session: Arc<SessionManager>, request: &serde_json::Value, config: &wristkey_core::Config) -> Result<()> {
-        let (server_url, token, account) = msa_settings(request, config);
-        let password = request.get("password").and_then(|v| v.as_str()).unwrap_or("");
-        if password.is_empty() { return Err(WristKeyError::Session("empty password".into())); }
-        let client = MsaClient::new(server_url, Some(token).filter(|t| !t.is_empty()));
-        let binding = client.resolve_own_binding(&account).await
-            .map_err(|e| WristKeyError::Session(format!("msa resolve failed: {}", e)))?
-            .ok_or_else(|| WristKeyError::Session("msa server has no binding for this account; register on the watch first".into()))?;
-        session.set_lan_device_password(&binding, protect_password(password)?).await
-    }
-
     #[cfg(test)]
-    mod msa_tests {
+    mod config_tests {
         use super::*;
-
-        fn config() -> wristkey_core::Config {
-            wristkey_core::Config {
-                msa_server_url: "http://10.0.0.5:8787".into(),
-                msa_token: "stored-token".into(),
-                msa_account: "stored@outlook.com".into(),
-                ..Default::default()
-            }
-        }
-
-        #[test]
-        fn falls_back_to_config_when_request_omits_fields() {
-            let (url, token, account) = msa_settings(&serde_json::json!({"action":"msa_status"}), &config());
-            assert_eq!(url, "http://10.0.0.5:8787");
-            assert_eq!(token, "stored-token");
-            assert_eq!(account, "stored@outlook.com");
-        }
-
-        #[test]
-        fn request_fields_override_config() {
-            let req = serde_json::json!({
-                "server_url": "http://192.168.1.50:9000",
-                "token": "req-token",
-                "msa_account": "req@outlook.com",
-            });
-            let (url, token, account) = msa_settings(&req, &config());
-            assert_eq!(url, "http://192.168.1.50:9000");
-            assert_eq!(token, "req-token");
-            assert_eq!(account, "req@outlook.com");
-        }
-
-        #[test]
-        fn empty_and_wrong_typed_request_values_fall_back_to_config() {
-            let req = serde_json::json!({
-                "server_url": "",
-                "token": "   ",
-                "msa_account": 42,
-            });
-            let (url, token, account) = msa_settings(&req, &config());
-            assert_eq!(url, "http://10.0.0.5:8787");
-            assert_eq!(token, "stored-token");
-            assert_eq!(account, "stored@outlook.com");
-        }
-
-        #[test]
-        fn windows_domain_prefix_is_stripped_from_account() {
-            let req = serde_json::json!({"msa_account": "WORK\\serge@outlook.com"});
-            let (_, _, account) = msa_settings(&req, &config());
-            assert_eq!(account, "serge@outlook.com", "server stores the bare account");
-
-            // No username after the separator: keep the value as-is.
-            let req = serde_json::json!({"msa_account": "WORK\\"});
-            let (_, _, account) = msa_settings(&req, &config());
-            assert_eq!(account, "WORK\\");
-        }
-
-        #[test]
-        fn unconfigured_lan_yields_empty_settings() {
-            let empty = wristkey_core::Config::default();
-            let (url, token, account) = msa_settings(&serde_json::json!({}), &empty);
-            assert!(url.is_empty(), "BLE-only PC must report LAN as unconfigured");
-            assert!(token.is_empty());
-            assert!(account.is_empty());
-        }
 
         #[test]
         fn config_path_lives_next_to_the_tauri_config() {
