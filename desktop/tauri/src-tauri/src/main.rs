@@ -225,7 +225,7 @@ fn find_credential_provider_dll(app: &tauri::AppHandle) -> Option<std::path::Pat
 #[cfg(not(target_os="windows"))]
 #[tauri::command] async fn set_cp_registered(_enable: bool)->Result<(),String>{Err("Credential Provider is only available on Windows".into())}
 #[tauri::command] async fn update_config(state: State<'_, Arc<AppState>>,new_config:Config)->Result<(),String>{
-    // Persist, otherwise LAN/MSA settings are lost on restart: the daemon and
+    // Persist, otherwise settings are lost on restart: the daemon and
     // the credential provider read this same file instead of in-memory state.
     if let Some(parent)=config_file().parent(){std::fs::create_dir_all(parent).ok();}
     new_config.to_file(&config_file()).map_err(|e|e.to_string())?;
