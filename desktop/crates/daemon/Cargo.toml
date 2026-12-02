@@ -9,7 +9,7 @@ name = "wristkey_daemon"
 path = "src/lib.rs"
 
 [features]
-rfcomm = ["dep:windows-rfcomm"]
+rfcomm = []
 default = ["rfcomm"]
 tray = ["dep:tray-icon", "dep:winit"]
 
@@ -39,16 +39,16 @@ tray-icon = { version = "0.19", optional = true }
 winit = { version = "0.30", optional = true }
 eframe = "0.28"
 
-[target.'cfg(windows)'.dependencies.windows-rfcomm]
-package = "windows"
-version = "0.58"
-optional = true
-features = ["Foundation", "Devices_Bluetooth", "Devices_Bluetooth_Rfcomm", "Networking_Sockets", "Storage_Streams"]
-
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58"
 features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # RFCOMM link (rfcomm_win.rs)
+    "Foundation",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Rfcomm",
+    "Networking_Sockets",
+    "Storage_Streams",
 ]

@@ -11,16 +11,16 @@
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{info, warn};
-use windows_rfcomm::core::GUID;
-use windows_rfcomm::Devices::Bluetooth::Rfcomm::{RfcommServiceId, RfcommServiceProvider};
-use windows_rfcomm::Foundation::TypedEventHandler;
-use windows_rfcomm::Networking::Sockets::{
+use windows::core::GUID;
+use windows::Devices::Bluetooth::Rfcomm::{RfcommServiceId, RfcommServiceProvider};
+use windows::Foundation::TypedEventHandler;
+use windows::Networking::Sockets::{
     SocketProtectionLevel, StreamSocketListener, StreamSocketListenerConnectionReceivedEventArgs,
 };
-use windows_rfcomm::Storage::Streams::{DataReader, DataWriter, InputStreamOptions};
+use windows::Storage::Streams::{DataReader, DataWriter, InputStreamOptions};
 use wristkey_net::{Conn, LinkHub};
 
-pub async fn start(hub: Arc<LinkHub>) -> windows_rfcomm::core::Result<()> {
+pub async fn start(hub: Arc<LinkHub>) -> windows::core::Result<()> {
     let uuid = wristkey_core::transport::RFCOMM_SERVICE_UUID.replace('-', "");
     let guid = GUID::from_u128(u128::from_str_radix(&uuid, 16).expect("valid uuid"));
     let provider = RfcommServiceProvider::CreateAsync(&RfcommServiceId::FromUuid(guid)?)?.get()?;
