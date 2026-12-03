@@ -80,7 +80,7 @@ pub async fn start(hub: Arc<LinkHub>) -> windows::core::Result<()> {
     ))?;
 
     listener
-        .BindServiceNameAsync(
+        .BindServiceNameWithProtectionLevelAsync(
             &provider.ServiceId()?.AsString()?,
             SocketProtectionLevel::BluetoothEncryptionWithAuthentication,
         )?
