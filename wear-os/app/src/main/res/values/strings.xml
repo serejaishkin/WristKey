@@ -145,4 +145,14 @@
     <string name="bt_pick_pc">Choose your PC (paired devices)</string>
     <string name="bt_none">No paired devices. Pair the watch with your PC in Bluetooth settings first.</string>
     <string name="bt_disable">Turn off Bluetooth link</string>
+    <string name="hero_connected">Connected</string>
+    <string name="hero_no_link">No connection</string>
+    <string name="hero_not_set">PC not set up</string>
+    <string name="hero_off_wrist">off wrist</string>
+    <string name="chip_connect_pc">Connect to PC</string>
+    <string name="chip_connect_pc_sub">Wi-Fi / Bluetooth</string>
+    <string name="connect_title">Connect to PC</string>
+    <string name="connect_on">On</string>
+    <string name="connect_off">Not set up</string>
+    <string name="connect_order">PC tries Wi-Fi, then Bluetooth, then BLE</string>
 </resources>
