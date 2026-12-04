@@ -155,4 +155,11 @@
     <string name="connect_on">On</string>
     <string name="connect_off">Not set up</string>
     <string name="connect_order">PC tries Wi-Fi, then Bluetooth, then BLE</string>
+    <string name="dist_title">Distance</string>
+    <string name="dist_measure">Measure</string>
+    <string name="dist_measuring">Measuring…</string>
+    <string name="dist_off">not set up</string>
+    <string name="dist_no_signal">no signal</string>
+    <string name="dist_unreachable">PC unreachable</string>
+    <string name="dist_m">m</string>
 </resources>

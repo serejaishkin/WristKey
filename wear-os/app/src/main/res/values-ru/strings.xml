@@ -155,4 +155,11 @@
     <string name="connect_on">Включено</string>
     <string name="connect_off">Не настроено</string>
     <string name="connect_order">ПК пробует Wi‑Fi, затем Bluetooth, затем BLE</string>
+    <string name="dist_title">Расстояние</string>
+    <string name="dist_measure">Измерить</string>
+    <string name="dist_measuring">Измеряю…</string>
+    <string name="dist_off">не настроено</string>
+    <string name="dist_no_signal">нет сигнала</string>
+    <string name="dist_unreachable">ПК недоступен</string>
+    <string name="dist_m">м</string>
 </resources>

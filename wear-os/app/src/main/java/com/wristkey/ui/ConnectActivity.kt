@@ -72,6 +72,14 @@ class ConnectActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    item {
+                        Chip(
+                            label = { Text(getString(R.string.dist_title)) },
+                            onClick = { startActivity(Intent(this@ConnectActivity, DistanceActivity::class.java)) },
+                            colors = ChipDefaults.secondaryChipColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     item { Text(getString(R.string.connect_order), style = MaterialTheme.typography.caption3, textAlign = TextAlign.Center) }
                 }
             }
