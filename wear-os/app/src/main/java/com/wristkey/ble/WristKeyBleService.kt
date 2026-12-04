@@ -99,9 +99,11 @@ class WristKeyBleService : Service() {
     fun bluetoothConfigured() = !prefs.getString("link_rfcomm_addr", null).isNullOrBlank()
     fun isOnBody(): Boolean? = onBodyDetector.isOnBody()
 
-    private val linkListener = object : LinkClient.Listener {
+    @Volatile private var activeLinkKind: String = ""
+    private fun linkListenerFor(kind: String) = object : LinkClient.Listener {
         override fun onChallenge(challenge: ByteArray, reply: LinkClient.Reply) {
             mainHandler.post {
+                activeLinkKind = kind
                 activeLinkReply = reply
                 if (!respondToPairedChallenge(null, challenge)) { activeLinkReply = null; reply.reject("not paired") }
             }
@@ -126,9 +128,9 @@ class WristKeyBleService : Service() {
         val alias = "WristKeyECDSA"
         val host = prefs.getString("link_wifi_host", null); val fp = prefs.getString("link_pc_fp", null)
         if (!host.isNullOrBlank() && !fp.isNullOrBlank())
-            wifiLink = LinkClient.start(LinkClient.Target.Wifi(host, prefs.getInt("link_wifi_port", 29170), fp), alias, linkListener)
+            wifiLink = LinkClient.start(LinkClient.Target.Wifi(host, prefs.getInt("link_wifi_port", 29170), fp), alias, linkListenerFor("wifi"))
         val bt = prefs.getString("link_rfcomm_addr", null)
-        if (!bt.isNullOrBlank()) rfcommLink = LinkClient.start(LinkClient.Target.Rfcomm(bt), alias, linkListener)
+        if (!bt.isNullOrBlank()) rfcommLink = LinkClient.start(LinkClient.Target.Rfcomm(bt), alias, linkListenerFor("bluetooth"))
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val challengeTimeoutRunnable = object : Runnable { override fun run() { onChallengeConfirmationTimeout() } }
@@ -392,8 +394,13 @@ class WristKeyBleService : Service() {
         if (rawChallenge == null) return false
         if (!isPaired()) return false
         // Optional flags byte after the 24-byte challenge (see UNLOCK_CHALLENGE_LEN).
-        val forceTap = rawChallenge.size > UNLOCK_CHALLENGE_LEN &&
-            (rawChallenge[UNLOCK_CHALLENGE_LEN].toInt() and FLAG_REQUIRE_TAP) != 0
+        // Distance policy: Wi-Fi has no distance measurement -> always an on-screen confirmation button.
+        // Bluetooth link signs silently only while the BLE proximity says the PC is near; otherwise a tap.
+        val linkKind = if (activeLinkReply != null) activeLinkKind else "ble"
+        val noSilent = linkKind == "wifi" ||
+            (linkKind == "bluetooth" && proximityState != ProximityRssiTracker.State.NEAR && proximityState != ProximityRssiTracker.State.PRESENT)
+        val forceTap = noSilent || (rawChallenge.size > UNLOCK_CHALLENGE_LEN &&
+            (rawChallenge[UNLOCK_CHALLENGE_LEN].toInt() and FLAG_REQUIRE_TAP) != 0)
         val challenge = if (rawChallenge.size > UNLOCK_CHALLENGE_LEN) rawChallenge.copyOf(UNLOCK_CHALLENGE_LEN) else rawChallenge
         // Tap-less signing needs the watch ON the wrist (when the sensor exists) AND recent
         // motion; the PC asking for "confirm" mode always forces the on-watch tap.
