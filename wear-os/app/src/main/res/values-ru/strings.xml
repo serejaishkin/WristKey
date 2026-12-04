@@ -145,14 +145,4 @@
     <string name="wifi_paired_ok">Сопряжено: %1$s</string>
     <string name="wifi_pair_failed">Ошибка: %1$s</string>
     <string name="wifi_retry">Повторить</string>
-    <string name="hero_connected">Подключено</string>
-    <string name="hero_no_link">Нет связи</string>
-    <string name="hero_not_set">ПК не настроен</string>
-    <string name="hero_off_wrist">не на руке</string>
-    <string name="chip_connect_pc">Подключить к ПК</string>
-    <string name="chip_connect_pc_sub">Wi‑Fi / Bluetooth</string>
-    <string name="connect_title">Подключение к ПК</string>
-    <string name="connect_on">Включено</string>
-    <string name="connect_off">Не настроено</string>
-    <string name="connect_order">ПК пробует Wi‑Fi, затем Bluetooth, затем BLE</string>
 </resources>

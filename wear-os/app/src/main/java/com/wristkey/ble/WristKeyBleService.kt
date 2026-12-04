@@ -91,13 +91,6 @@ class WristKeyBleService : Service() {
     private var rfcommLink: LinkClient.Handle? = null
     @Volatile private var linkLabel: String = ""
     fun activeLinkLabel(): String = linkLabel
-    private val upLinks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    /** Live transports: subset of "wifi", "bluetooth", "ble" (BLE = GATT client currently connected). */
-    fun connectedLinks(): List<String> =
-        listOf("wifi", "bluetooth").filter { it in upLinks } + (if (connectedDevice != null) listOf("ble") else emptyList())
-    fun wifiConfigured() = !prefs.getString("link_wifi_host", null).isNullOrBlank() && !prefs.getString("link_pc_fp", null).isNullOrBlank()
-    fun bluetoothConfigured() = !prefs.getString("link_rfcomm_addr", null).isNullOrBlank()
-    fun isOnBody(): Boolean? = onBodyDetector.isOnBody()
 
     private val linkListener = object : LinkClient.Listener {
         override fun onChallenge(challenge: ByteArray, reply: LinkClient.Reply) {
@@ -107,11 +100,7 @@ class WristKeyBleService : Service() {
             }
         }
         override fun onCancel() { mainHandler.post { activeLinkReply = null } }
-        override fun onState(connected: Boolean, label: String) {
-            if (connected) upLinks.add(label) else upLinks.remove(label)
-            linkLabel = listOf("wifi", "bluetooth").firstOrNull { it in upLinks } ?: ""
-            debug("Link $label ${if (connected) "connected" else "down"}")
-        }
+        override fun onState(connected: Boolean, label: String) { linkLabel = if (connected) label else ""; debug("Link $label ${if (connected) "connected" else "down"}") }
     }
 
     /** Save and (re)start Wi-Fi / RFCOMM links. Pass null/blank to disable a link. */
@@ -122,7 +111,7 @@ class WristKeyBleService : Service() {
     }
 
     private fun startLinks() {
-        wifiLink?.close(); rfcommLink?.close(); wifiLink = null; rfcommLink = null; upLinks.clear(); linkLabel = ""
+        wifiLink?.close(); rfcommLink?.close(); wifiLink = null; rfcommLink = null
         val alias = "WristKeyECDSA"
         val host = prefs.getString("link_wifi_host", null); val fp = prefs.getString("link_pc_fp", null)
         if (!host.isNullOrBlank() && !fp.isNullOrBlank())

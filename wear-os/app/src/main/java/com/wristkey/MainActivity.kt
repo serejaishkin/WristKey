@@ -123,8 +123,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun linkName(l: String) = when (l) { "wifi" -> "Wi‑Fi"; "bluetooth" -> "Bluetooth"; else -> "BLE" }
-
     @Composable
     private fun MainScreen() {
         var pin by remember { mutableStateOf("----") }
@@ -135,10 +133,6 @@ class MainActivity : ComponentActivity() {
         var pairingRequested by remember { mutableStateOf(false) }
         var showNewPcConfirm by remember { mutableStateOf(false) }
         var newSetupMode by remember { mutableStateOf(false) }
-        var links by remember { mutableStateOf(emptyList<String>()) }
-        var wifiCfg by remember { mutableStateOf(false) }
-        var btCfg by remember { mutableStateOf(false) }
-        var onBody by remember { mutableStateOf<Boolean?>(null) }
 
         LaunchedEffect(Unit) {
             while (true) {
@@ -147,10 +141,6 @@ class MainActivity : ComponentActivity() {
                 pairedPcName = if (paired) svc?.getPairedDeviceName() else null
                 pairingRequested = svc?.pairingRequested?.get() == true
                 advertising = svc?.isAdvertising() == true
-                links = svc?.connectedLinks() ?: emptyList()
-                wifiCfg = svc?.wifiConfigured() == true
-                btCfg = svc?.bluetoothConfigured() == true
-                onBody = svc?.isOnBody()
                 pin = if (!paired || newSetupMode) svc?.getAdvertisePin() ?: "----" else "----"
 
                 val pcName = svc?.getRequestingPcName()
@@ -180,23 +170,9 @@ class MainActivity : ComponentActivity() {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     item {
-                        val ok = links.isNotEmpty()
-                        val configured = paired || wifiCfg || btCfg
-                        val color = when { ok -> Color(0xFF4CAF50); configured -> Color(0xFFFFB300); else -> Color(0xFF9E9E9E) }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = 4.dp)) {
-                            Text(if (ok) "●" else "○", color = color, style = MaterialTheme.typography.display2)
-                            Text(
-                                when { ok -> getString(R.string.hero_connected); configured -> getString(R.string.hero_no_link); else -> getString(R.string.hero_not_set) },
-                                color = color, style = MaterialTheme.typography.title3, textAlign = TextAlign.Center
-                            )
-                            if (ok) Text(links.joinToString(" · ") { linkName(it) }, style = MaterialTheme.typography.caption1, textAlign = TextAlign.Center)
-                            if (configured) Text(
-                                (pairedPcName ?: getString(R.string.label_pc)) + when (onBody) { false -> " · " + getString(R.string.hero_off_wrist); else -> "" },
-                                style = MaterialTheme.typography.caption3, textAlign = TextAlign.Center
-                            )
-                        }
+                        Text(getString(R.string.title_main), style = MaterialTheme.typography.title2, modifier = Modifier.padding(vertical = 4.dp))
                     }
-                    if (statusText.isNotEmpty() && (pairingRequested || !paired)) item {
+                    item {
                         Text(statusText, style = MaterialTheme.typography.caption2, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 12.dp))
                     }
                     if (!paired || newSetupMode) {
@@ -247,8 +223,7 @@ class MainActivity : ComponentActivity() {
                                     bleService?.startAdvertising()
                                     Toast.makeText(this@MainActivity, R.string.toast_waiting_connect, Toast.LENGTH_SHORT).show()
                                 },
-                                colors = ChipDefaults.secondaryChipColors(),
-                                modifier = Modifier.fillMaxWidth(0.82f)
+                                modifier = Modifier.fillMaxWidth(0.92f)
                             )
                         }
                         item {
@@ -261,10 +236,18 @@ class MainActivity : ComponentActivity() {
                     }
                     item {
                         Chip(
-                            label = { Text(getString(R.string.chip_connect_pc)) },
-                            secondaryLabel = { Text(getString(R.string.chip_connect_pc_sub)) },
-                            onClick = { startActivity(Intent(this@MainActivity, com.wristkey.ui.ConnectActivity::class.java)) },
-                            modifier = Modifier.fillMaxWidth(0.92f)
+                            label = { Text(getString(R.string.chip_bt)) },
+                            onClick = { startActivity(Intent(this@MainActivity, com.wristkey.ui.BluetoothLinkActivity::class.java)) },
+                            colors = ChipDefaults.secondaryChipColors(),
+                            modifier = Modifier.fillMaxWidth(0.82f)
+                        )
+                    }
+                    item {
+                        Chip(
+                            label = { Text(getString(R.string.chip_wifi)) },
+                            onClick = { startActivity(Intent(this@MainActivity, com.wristkey.ui.WifiPairActivity::class.java)) },
+                            colors = ChipDefaults.secondaryChipColors(),
+                            modifier = Modifier.fillMaxWidth(0.82f)
                         )
                     }
                     item {
