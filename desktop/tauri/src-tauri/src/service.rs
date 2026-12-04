@@ -2,7 +2,7 @@
 pub mod win_service {
     use std::ffi::OsString;
     use std::sync::Arc;
-    use std::sync::mpsc;
+    
     use std::time::Duration;
     use tokio::sync::watch;
     use tracing::{info, error};
