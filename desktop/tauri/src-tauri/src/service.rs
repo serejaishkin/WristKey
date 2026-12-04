@@ -206,6 +206,11 @@ pub mod win_service {
     }
 
     pub fn install_service(exe_path: &str) -> Result<(), String> {
+        let exe_path = exe_path.trim_start_matches(r"\\?\");
+        if !std::path::Path::new(exe_path).is_file() {
+            return Err(format!("Service executable not found: {}", exe_path));
+        }
+        info!("Installing service, exe = {}", exe_path);
         let manager_access = ServiceManagerAccess::CONNECT
             | ServiceManagerAccess::CREATE_SERVICE
             | ServiceManagerAccess::ENUMERATE_SERVICE;
