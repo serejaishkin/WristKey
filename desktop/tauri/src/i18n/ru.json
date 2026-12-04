@@ -59,7 +59,7 @@
   "service_desc": "Установите WirstKey как службу Windows для запуска демона в фоне.",
   "service_install": "📦 Установить службу",
   "service_uninstall": "🗑 Удалить службу",
-  "service_hint": "После установки запустите: net start WristKey",
+  "service_hint": "Служба запускается автоматически после установки",
   "password_title": "💾 Пароль Windows",
   "password_desc": "Ваш пароль Windows зашифрован с помощью TPM 2.0.",
   "password_warning": "⚠️ Введите пароль учётной записи Windows, НЕ ПИН!",

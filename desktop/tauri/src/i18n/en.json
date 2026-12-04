@@ -60,7 +60,7 @@
   "service_install": "📦 Install Service",
   "service_unregister": "🗑 Unregister",
   "service_uninstall": "🗑 Uninstall Service",
-  "service_hint": "After installing, start: net start WristKey",
+  "service_hint": "The service starts automatically after install",
   "password_title": "💾 Windows Password",
   "password_desc": "Your Windows password is encrypted with TPM 2.0.",
   "password_warning": "⚠️ Enter your Windows account password, NOT the PIN!",

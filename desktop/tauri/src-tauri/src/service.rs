@@ -256,13 +256,16 @@ pub mod win_service {
             account_password: None,
         };
 
-        let service = manager.create_service(&service_info, ServiceAccess::CHANGE_CONFIG)
+        let service = manager.create_service(&service_info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
             .map_err(|e| format!("Create service failed: {:?}", e))?;
 
         service.set_description("WristKey BLE PC Unlock Service")
             .map_err(|e| format!("Set description failed: {:?}", e))?;
 
         info!("Service installed");
+        service.start::<&str>(&[])
+            .map_err(|e| format!("Service installed but failed to start: {:?}", e))?;
+        info!("Service started");
         Ok(())
     }
 

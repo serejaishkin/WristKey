@@ -291,7 +291,7 @@ async function installService() {
     btn.disabled = true; btn.textContent = '⏳ Installing...';
     try {
         await invoke('install_windows_service');
-        alert('✅ Service installed! Start it with: net start WristKey');
+        alert('✅ Служба установлена и запущена');
         await refreshServiceStatus();
     } catch (e) { alert('❌ Install failed: ' + e); }
     finally { btn.disabled = false; btn.textContent = '📦 Install Service'; }
