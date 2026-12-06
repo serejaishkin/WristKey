@@ -463,10 +463,11 @@ class WristKeyBleService : Service() {
             .setAutoCancel(true)
             .setTimeoutAfter(CHALLENGE_CONFIRM_TIMEOUT_MS)
             .build()
-        if (!challengeTimeoutScheduled) {
-            challengeTimeoutScheduled = true
-            mainHandler.postDelayed(challengeTimeoutRunnable, CHALLENGE_CONFIRM_TIMEOUT_MS)
-        }
+        // Restart the deadline for each newly received challenge. A newer
+        // request must not inherit the previous request's remaining timeout.
+        mainHandler.removeCallbacks(challengeTimeoutRunnable)
+        challengeTimeoutScheduled = true
+        mainHandler.postDelayed(challengeTimeoutRunnable, CHALLENGE_CONFIRM_TIMEOUT_MS)
         notifier.notify(CHALLENGE_NOTIFICATION_ID, notification)
         debug("Challenge confirmation notification shown")
         return true
