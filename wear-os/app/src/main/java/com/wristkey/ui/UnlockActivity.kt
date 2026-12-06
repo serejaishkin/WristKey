@@ -27,6 +27,8 @@ import com.wristkey.security.TouchPointStore
 class UnlockActivity : ComponentActivity() {
 
     private var decided = false
+    private var incomingChallenge = false
+    private var challengeId: String? = null
     private val trainedVersion = mutableIntStateOf(0)
 
     private val trainingLauncher = registerForActivityResult(
@@ -46,16 +48,19 @@ class UnlockActivity : ComponentActivity() {
 
         val pcName = intent.getStringExtra(EXTRA_USER)
             ?: getString(R.string.default_user)
-        val isIncomingRequest = intent.getBooleanExtra(
+        incomingChallenge = intent.getBooleanExtra(
             com.wristkey.ble.WristKeyBleService.EXTRA_CHALLENGE_CONFIRM,
             false
+        )
+        challengeId = intent.getStringExtra(
+            com.wristkey.ble.WristKeyBleService.EXTRA_CHALLENGE_ID
         )
 
         setContent {
             MaterialTheme {
                 IncomingRequestScreen(
                     pcName = pcName,
-                    isIncomingRequest = isIncomingRequest,
+                    isIncomingRequest = incomingChallenge,
                     trainedVersion = trainedVersion.intValue,
                     onTrainRequested = {
                         trainingLauncher.launch(Intent(this, TrainingActivity::class.java))
@@ -88,6 +93,8 @@ class UnlockActivity : ComponentActivity() {
         sendBroadcast(Intent(ACTION_UNLOCK).apply {
             setPackage(packageName)
             putExtra(EXTRA_APPROVED, approved)
+            putExtra(com.wristkey.ble.WristKeyBleService.EXTRA_CHALLENGE_CONFIRM, incomingChallenge)
+            putExtra(com.wristkey.ble.WristKeyBleService.EXTRA_CHALLENGE_ID, challengeId)
         })
     }
 
