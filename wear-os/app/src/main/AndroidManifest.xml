@@ -22,7 +22,7 @@
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
         <activity android:name=".ui.PairingActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.Dialog" android:keepScreenOn="true" />
-        <activity android:name=".ui.UnlockActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.Dialog" android:keepScreenOn="true" />
+        <activity android:name=".ui.UnlockActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault" android:keepScreenOn="true" android:showWhenLocked="true" android:turnScreenOn="true" android:excludeFromRecents="true" />
         <activity android:name=".ui.TrainingActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault" android:keepScreenOn="true" />
         <activity android:name=".ui.BluetoothLinkActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault" />
         <activity android:name=".ui.WifiPairActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault" android:keepScreenOn="true" />

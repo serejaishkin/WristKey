@@ -53,6 +53,7 @@ class WristKeyBleService : Service() {
         // Extra on UnlockActivity marking it as a challenge confirmation
         // (no recent wrist motion) rather than a password-unlock request.
         const val EXTRA_CHALLENGE_CONFIRM = "challenge_confirm"
+        const val EXTRA_CHALLENGE_ID = "challenge_id"
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         val SERVICE_UUID = UUID.fromString("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
         val CHALLENGE_CHAR_UUID = UUID.fromString("a1b2c3d4-e5f6-7890-abcd-ef1234567891")
@@ -85,6 +86,8 @@ class WristKeyBleService : Service() {
     private var currentChallenge: ByteArray? = null
     // Challenge awaiting explicit user confirmation on the watch (motion gate).
     private var pendingChallenge: ByteArray? = null
+    // Correlates a visible approval screen with exactly one pending challenge.
+    private var pendingChallengeId: String? = null
     /** Set while a challenge that arrived over Wi-Fi/RFCOMM is being answered; null => answer over BLE. */
     @Volatile private var activeLinkReply: LinkClient.Reply? = null
     private var wifiLink: LinkClient.Handle? = null
@@ -437,31 +440,34 @@ class WristKeyBleService : Service() {
 
     private fun requestExplicitChallengeConfirmation(challenge: ByteArray): Boolean {
         pendingChallenge = challenge
+        pendingChallengeId = UUID.randomUUID().toString()
         _userPresentCountdown.set(10)
         val notifier = getSystemService(NotificationManager::class.java)
         val bodyIntent = Intent(this, UnlockActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
             putExtra("user", pairedDeviceName ?: getString(R.string.default_pc_name))
             putExtra(EXTRA_CHALLENGE_CONFIRM, true)
+            putExtra(EXTRA_CHALLENGE_ID, pendingChallengeId)
         }
-        val approveIntent = Intent(UnlockActivity.ACTION_UNLOCK).apply { setPackage(packageName); putExtra(UnlockActivity.EXTRA_APPROVED, true) }
-        val refuseIntent = Intent(UnlockActivity.ACTION_UNLOCK).apply { setPackage(packageName); putExtra(UnlockActivity.EXTRA_APPROVED, false) }
+        val approveIntent = Intent(UnlockActivity.ACTION_UNLOCK).apply { setPackage(packageName); putExtra(UnlockActivity.EXTRA_APPROVED, true); putExtra(EXTRA_CHALLENGE_CONFIRM, true); putExtra(EXTRA_CHALLENGE_ID, pendingChallengeId) }
+        val refuseIntent = Intent(UnlockActivity.ACTION_UNLOCK).apply { setPackage(packageName); putExtra(UnlockActivity.EXTRA_APPROVED, false); putExtra(EXTRA_CHALLENGE_CONFIRM, true); putExtra(EXTRA_CHALLENGE_ID, pendingChallengeId) }
         val notification = NotificationCompat.Builder(this, CHALLENGE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(getString(R.string.confirm_unlock_notification_title))
             .setContentText(pairedDeviceName ?: getString(R.string.default_pc_name))
-            .setContentIntent(PendingIntent.getActivity(this, 0, bodyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .addAction(0, getString(R.string.btn_confirm), PendingIntent.getBroadcast(this, 1, approveIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .addAction(0, getString(R.string.btn_cancel), PendingIntent.getBroadcast(this, 2, refuseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .setContentIntent(PendingIntent.getActivity(this, pendingChallengeId.hashCode(), bodyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .addAction(0, getString(R.string.btn_confirm), PendingIntent.getBroadcast(this, pendingChallengeId.hashCode() + 1, approveIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .addAction(0, getString(R.string.btn_cancel), PendingIntent.getBroadcast(this, pendingChallengeId.hashCode() + 2, refuseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setLocalOnly(true)
             .setAutoCancel(true)
             .setTimeoutAfter(CHALLENGE_CONFIRM_TIMEOUT_MS)
             .build()
-        if (!challengeTimeoutScheduled) {
-            challengeTimeoutScheduled = true
-            mainHandler.postDelayed(challengeTimeoutRunnable, CHALLENGE_CONFIRM_TIMEOUT_MS)
-        }
+        // Restart the deadline for each newly received challenge. A newer
+        // request must not inherit the previous request's remaining timeout.
+        mainHandler.removeCallbacks(challengeTimeoutRunnable)
+        challengeTimeoutScheduled = true
+        mainHandler.postDelayed(challengeTimeoutRunnable, CHALLENGE_CONFIRM_TIMEOUT_MS)
         notifier.notify(CHALLENGE_NOTIFICATION_ID, notification)
         debug("Challenge confirmation notification shown")
         return true
@@ -475,6 +481,7 @@ class WristKeyBleService : Service() {
         if (pendingChallenge == null) return
         debug("Challenge confirmation timed out -- explicit refusal sent")
         pendingChallenge = null
+        pendingChallengeId = null
         try { getSystemService(NotificationManager::class.java).cancel(CHALLENGE_NOTIFICATION_ID) } catch (_: Exception) {}
         refuseChallenge()
     }
@@ -544,11 +551,22 @@ class WristKeyBleService : Service() {
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val approved = intent?.getBooleanExtra("approved", false) == true
-            val challenge = pendingChallenge
-            if (challenge != null) {
-                // Decision for the BLE challenge-confirmation flow.
+            val isChallengeDecision = intent?.getBooleanExtra(EXTRA_CHALLENGE_CONFIRM, false) == true
+            if (isChallengeDecision) {
+                val challenge = pendingChallenge
+                val requestId = intent?.getStringExtra(EXTRA_CHALLENGE_ID)
+                // A dismissed, timed-out, replaced or duplicate screen must never
+                // approve whichever challenge happens to be pending now.
+                if (challenge == null || requestId.isNullOrBlank() || requestId != pendingChallengeId) {
+                    debug("Ignoring stale or duplicate challenge decision")
+                    return
+                }
                 pendingChallenge = null
-                if (challengeTimeoutScheduled) { challengeTimeoutScheduled = false; mainHandler.removeCallbacks(challengeTimeoutRunnable) }
+                pendingChallengeId = null
+                if (challengeTimeoutScheduled) {
+                    challengeTimeoutScheduled = false
+                    mainHandler.removeCallbacks(challengeTimeoutRunnable)
+                }
                 try { getSystemService(NotificationManager::class.java).cancel(CHALLENGE_NOTIFICATION_ID) } catch (_: Exception) {}
                 if (approved) answerChallenge(challenge) else refuseChallenge()
             } else if (approved) {

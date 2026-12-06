@@ -112,11 +112,16 @@
 
     <!-- UnlockActivity -->
     <string name="title_unlock">🔓 Unlock PC?</string>
-    <string name="unlock_point_not_set">Unlock zone not trained. Train it from the main page.</string>
-    <string name="btn_train_point_unlock">Train zone</string>
-    <string name="btn_cancel_unlock">✗ Cancel</string>
+    <string name="incoming_request_title">Unlock request</string>
+    <string name="manual_unlock_title">Unlock PC</string>
+    <string name="incoming_request_description">This paired PC is asking to unlock.\nApprove only if you started this request.</string>
+    <string name="unlock_zone_ready">Touch zone is configured. You can also approve with the button.</string>
+    <string name="unlock_zone_optional">Touch-zone training is optional. The approval button remains available.</string>
+    <string name="btn_train_point_unlock">Train touch zone</string>
+    <string name="btn_retrain_point_unlock">Retrain touch zone</string>
+    <string name="btn_cancel_unlock">✗ Deny</string>
     <string name="unlock_zone_instruction">Stay in the zone\nand confirm</string>
-    <string name="btn_approve_unlock">✓ Unlock</string>
+    <string name="btn_approve_unlock">✓ Allow unlock</string>
     <string name="default_user">Unknown PC</string>
 
     <!-- BLE Service -->
