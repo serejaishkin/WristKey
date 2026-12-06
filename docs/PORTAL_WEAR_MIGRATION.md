@@ -57,6 +57,15 @@ Portal-Android is GPL-3.0. This experiment initially uses it as an architectural
 - The normal automatic proximity path continues to work only under its existing policy.
 - The app builds as a Wear OS APK and is tested on Galaxy Watch 4, not only an emulator.
 
-## Current status
+## Implementation status
 
-This commit records the source audit and migration plan. It does not claim that Portal's phone application has already been ported. The existing WristKey explicit-confirmation implementation still needs an end-to-end test against the current Windows daemon before this experiment can be considered complete.
+The first Portal-inspired workflow adaptation is now implemented in WristKey on this experiment branch:
+
+- `UnlockActivity` is now a dedicated Wear OS incoming-request screen with paired-PC identity and explicit Allow/Deny actions.
+- The screen is lock-screen visible and requests the display to turn on.
+- Touch-zone training is optional; the explicit approval button remains available without prior training.
+- Each forced-confirmation challenge receives a random request ID. The activity and notification action buttons return that ID to the service.
+- The service ignores stale, replaced and duplicate decisions, and restarts the 10-second timeout for every new challenge.
+- The existing WristKey ECDSA challenge-response protocol and direct BLE/Wi-Fi/RFCOMM transports remain unchanged. No phone relay or Wear Data Layer dependency was added.
+
+This is a port of the useful Portal interaction flow, not a verbatim port of Portal's phone application or its GPL-3.0 source. The build and Galaxy Watch 4 end-to-end behavior have not yet been verified.
